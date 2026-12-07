@@ -70,7 +70,7 @@ internal sealed record NewDirectoryUser(string First, string Last, string Displa
 
 internal interface IDirectoryService
 {
-    Task<DirectoryConnection> Connect(DirectoryProfile profile, Action<string>? progress = null);
+    Task<DirectoryConnection> Connect(DirectoryProfile profile, Action? onInstallingRsat = null);
     Task<DirectoryUser[]> Users(DirectoryConnection connection);
     Task<DirectoryChoices> Choices(DirectoryConnection connection);
     Task<DirectoryUserDetail> Details(DirectoryConnection connection, Guid user);

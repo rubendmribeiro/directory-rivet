@@ -6,6 +6,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
+using System.Windows.Shapes;
 using System.Windows.Threading;
 
 namespace DirectoryRivet;
@@ -15,6 +16,7 @@ internal sealed class FormWindow : Window
     private readonly StackPanel footer;
     private readonly StackPanel leadingFooter = new() { Orientation = Orientation.Horizontal };
     private readonly TextBlock error;
+    private readonly ProgressBar setupProgress;
     private readonly Border chrome;
     private readonly Border scrim;
     private readonly bool drawer;
@@ -70,7 +72,16 @@ internal sealed class FormWindow : Window
             Margin = new Thickness(12, 8, 13, 9) };
         var bottom = new StackPanel();
         DockPanel.SetDock(bottom, Dock.Bottom);
-        bottom.Children.Add(MainWindow.Line());
+        var footerEdge = new Grid { Height = 2 };
+        var footerLine = MainWindow.Line();
+        footerLine.VerticalAlignment = VerticalAlignment.Bottom;
+        footerEdge.Children.Add(footerLine);
+        setupProgress = new ProgressBar { Visibility = Visibility.Collapsed, BorderThickness = new Thickness(0) };
+        setupProgress.SetResourceReference(Control.BackgroundProperty, "Line");
+        setupProgress.SetResourceReference(Control.ForegroundProperty, "Muted");
+        AutomationProperties.SetName(setupProgress, "Installing Active Directory tools");
+        footerEdge.Children.Add(setupProgress);
+        bottom.Children.Add(footerEdge);
         error = MainWindow.Txt("", 12, "Alert");
         error.Visibility = Visibility.Collapsed;
         error.Margin = new Thickness(13, 8, 13, 0);
@@ -197,20 +208,18 @@ internal sealed class FormWindow : Window
     internal void Complete() => Dismiss(true);
 
     internal void ShowError(string message)
-        => ShowFeedback(message, "Alert", AutomationLiveSetting.Assertive);
-
-    internal void ShowStatus(string message)
-        => ShowFeedback(message, "Muted", AutomationLiveSetting.Polite);
-
-    private void ShowFeedback(string message, string ink, AutomationLiveSetting priority)
     {
-        error.SetResourceReference(TextBlock.ForegroundProperty, ink);
-        AutomationProperties.SetLiveSetting(error, priority);
         error.Text = message;
         error.Visibility = Visibility.Visible;
     }
 
     internal void ClearError() => error.Visibility = Visibility.Collapsed;
+
+    internal void ShowSetupProgress()
+    {
+        setupProgress.IsIndeterminate = true;
+        setupProgress.Visibility = Visibility.Visible;
+    }
 
     private void Dismiss(bool result)
     {
@@ -286,13 +295,22 @@ internal sealed class FormWindow : Window
         return button;
     }
 
-    public async Task Execute(Func<Task> save)
+    public async Task Execute(Func<Task> save, Button? progressButton = null)
     {
         if (saving || dismissing) return;
         ClearError();
+        var originalContent = progressButton?.Content;
+        var originalMinimumWidth = progressButton?.MinWidth ?? 0;
+        var originalHelp = progressButton is null ? "" : AutomationProperties.GetHelpText(progressButton);
         try
         {
             saving = true;
+            if (progressButton is not null)
+            {
+                progressButton.MinWidth = Math.Max(originalMinimumWidth, progressButton.ActualWidth);
+                progressButton.Content = CreateSpinner(progressButton);
+                AutomationProperties.SetHelpText(progressButton, "Connecting");
+            }
             Body.IsEnabled = false;
             HeaderBelow.IsEnabled = false;
             footer.IsEnabled = leadingFooter.IsEnabled = false;
@@ -310,7 +328,34 @@ internal sealed class FormWindow : Window
             Body.IsEnabled = true;
             HeaderBelow.IsEnabled = true;
             footer.IsEnabled = leadingFooter.IsEnabled = true;
+            setupProgress.Visibility = Visibility.Collapsed;
+            setupProgress.IsIndeterminate = false;
+            if (progressButton is not null)
+            {
+                progressButton.Content = originalContent;
+                progressButton.MinWidth = originalMinimumWidth;
+                AutomationProperties.SetHelpText(progressButton, originalHelp);
+            }
         }
+    }
+
+    private static Path CreateSpinner(Button button)
+    {
+        var rotation = new RotateTransform();
+        var spinner = new Path
+        {
+            Width = 16, Height = 16, StrokeThickness = 1.65,
+            Data = Geometry.Parse("M8,1.5 A6.5,6.5 0 1 1 2.4,4.7"),
+            StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
+            RenderTransform = rotation, RenderTransformOrigin = new Point(.5, .5)
+        };
+        spinner.SetBinding(Shape.StrokeProperty, new Binding(nameof(Button.Foreground)) { Source = button });
+        if (SystemParameters.ClientAreaAnimation)
+            rotation.BeginAnimation(RotateTransform.AngleProperty, new DoubleAnimation(0, 360, TimeSpan.FromMilliseconds(700))
+            {
+                RepeatBehavior = RepeatBehavior.Forever
+            });
+        return spinner;
     }
 
     private static bool HasOpenDropDown(DependencyObject parent) =>

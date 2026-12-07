@@ -105,18 +105,17 @@ public partial class MainWindow : Window
         }
         DirectoryConnection? target = null;
         DirectoryUser[]? rows = null;
-        var commit = form.FooterButton("Connect", "Primary", async () => await form.Execute(async () =>
+        var commit = form.FooterButton("Connect", "Primary", async button => await form.Execute(async () =>
         {
             var updated = new DirectoryProfile(domain.Text.Trim(), dc.Text.Trim(), syncHost?.Text.Trim() ?? profile.SyncServer,
                 syncAutomatic?.IsChecked ?? profile.SyncOnCreate).Validate();
-            form.ShowStatus("Connecting…");
-            var current = await service.Connect(updated, form.ShowStatus);
+            var current = await service.Connect(updated, form.ShowSetupProgress);
             var inventory = await service.Users(current);
             var updatedPreferences = preferences with { Profile = updated };
             updatedPreferences.Save();
             preferences = updatedPreferences;
             (target, rows) = (current, inventory);
-        }));
+        }, button));
         commit.IsDefault = true;
         if (form.ShowDialog() != true || target is null || rows is null) return;
         Feedback.Visibility = Visibility.Collapsed;

@@ -22,16 +22,15 @@ internal sealed class WindowsDirectory : IDirectoryService
         return Convert.ToBase64String(Encoding.UTF8.GetBytes(reader.ReadToEnd()));
     });
 
-    public async Task<DirectoryConnection> Connect(DirectoryProfile profile, Action<string>? progress = null)
+    public async Task<DirectoryConnection> Connect(DirectoryProfile profile, Action? onInstallingRsat = null)
     {
         profile.Validate();
         var request = new { Action = "connect", profile.Domain, profile.Controller };
         try { return await Call<DirectoryConnection>(request); }
-        catch (DirectoryOperationException failure) when (failure.Code == "missing-rsat" && progress is not null)
+        catch (DirectoryOperationException failure) when (failure.Code == "missing-rsat" && onInstallingRsat is not null)
         {
-            progress("Installing Active Directory tools…");
+            onInstallingRsat();
             await Call<JsonElement>(new { Action = "install-rsat" }, installingRsat: true);
-            progress("Connecting…");
             return await Call<DirectoryConnection>(request);
         }
     }

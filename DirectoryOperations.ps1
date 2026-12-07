@@ -97,14 +97,15 @@ try {
         'connect' {
             $controller = if ($server) { Get-ADDomainController -Identity $server -Server $server }
                 else { Get-ADDomainController -Discover -DomainName $request.Domain -Writable -Service ADWS }
-            if ($controller.IsReadOnly) { throw 'Choose a writable domain controller.' }
-            $server = $controller.HostName
+            if ($controller.IsReadOnly | Select-Object -First 1) { throw 'Choose a writable domain controller.' }
+            $server = [string]($controller.HostName | Select-Object -First 1)
+            if ([string]::IsNullOrWhiteSpace($server)) { throw 'The domain controller did not return a DNS name.' }
             $root = Get-ADRootDSE -Server $server
             $domain = Get-ADDomain -Identity $request.Domain -Server $server
             if ($root.DefaultNamingContext -ne $domain.DistinguishedName) { throw 'The controller belongs to a different domain.' }
             $forest = Get-ADForest -Server $server
             @{
-                Domain = $domain.DNSRoot; Controller = [string]$server; DefaultContainer = $domain.UsersContainer
+                Domain = $domain.DNSRoot; Controller = $server; DefaultContainer = $domain.UsersContainer
                 UpnSuffixes = @(@($domain.DNSRoot; $forest.UPNSuffixes) | Where-Object { $_ } | Select-Object -Unique)
             }
         }
