@@ -12,13 +12,15 @@ Connection settings are created on first setup under `%LOCALAPPDATA%\Directory R
 
 ## Create users
 
-**Users** shows regular Active Directory user accounts, including disabled users and users without a mailbox. Built-in system accounts and technical or resource Exchange mailboxes are filtered out.
+**Users** shows regular Active Directory user accounts, including disabled users and users without a mailbox. Built-in system accounts, technical or resource Exchange mailboxes, and the default Web Deploy and Entra Connect service accounts are filtered out.
 
 The **+** button opens a drawer with **General**, **Groups** and **Computer** tabs. Set the destination OU or container and a temporary password. The new user changes that password on first sign-in. Select existing groups and an optional unassigned computer. Open an existing user to edit their profile or direct group memberships. The user's **Computers** tab also supports new assignments.
 
 The **User logon name** field combines the account name and a UPN suffix. The app reads available suffixes from the connected domain, forest and selected OU. Each user has a menu to open their details, enable or disable the account, or delete it after confirmation.
 
 **Computers** lists directory computer accounts, their enabled state and their assignment count. Open a computer to view or remove its [Managed by assignment](https://learn.microsoft.com/windows/win32/adschema/a-managedby). Active Directory stores one manager per computer. Sign-in permissions and endpoint enrollment are controlled separately.
+
+The **+** button in **Computers** creates a computer account in the chosen OU or container. Joining the physical computer to the domain is a separate step.
 
 ## Microsoft Entra Connect
 

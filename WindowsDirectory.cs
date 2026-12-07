@@ -51,6 +51,15 @@ internal sealed class WindowsDirectory : IDirectoryService
     public Task<DirectoryComputerDetail> Computer(DirectoryConnection connection, Guid computer) =>
         Call<DirectoryComputerDetail>(new { Action = "computer", connection.Controller, Computer = computer });
 
+    public async Task<DirectoryContainer[]> ComputerContainers(DirectoryConnection connection) =>
+        (await Call<ContainerList>(new { Action = "containers", connection.Controller, DefaultContainer = connection.DefaultComputersContainer })).Items;
+
+    public Task<DirectoryComputer> CreateComputer(DirectoryConnection connection, NewDirectoryComputer computer)
+    {
+        computer.Validate();
+        return Call<DirectoryComputer>(new { Action = "create-computer", connection.Controller, Computer = computer }, writing: true);
+    }
+
     public Task<DirectoryUserDetail> Details(DirectoryConnection connection, Guid user) =>
         Call<DirectoryUserDetail>(new { Action = "details", connection.Controller, User = user });
 
@@ -139,6 +148,7 @@ internal sealed class WindowsDirectory : IDirectoryService
     private sealed record UserList(DirectoryUser[] Items);
     private sealed record GroupList(DirectoryGroup[] Items);
     private sealed record ComputerList(DirectoryComputer[] Items);
+    private sealed record ContainerList(DirectoryContainer[] Items);
     private sealed record Response<T>(T? Data, string? Error, string? ErrorCode);
 
     private sealed class DirectoryOperationException(string message, string? code) : Exception(message)

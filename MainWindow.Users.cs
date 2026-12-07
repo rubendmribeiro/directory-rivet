@@ -24,11 +24,7 @@ public partial class MainWindow
         var password = new PasswordBox();
         var suffix = new ComboBox();
         AutomationProperties.SetName(suffix, "Logon suffix");
-        var ouLabel = new FrameworkElementFactory(typeof(TextBlock));
-        ouLabel.SetBinding(TextBlock.TextProperty, new Binding(nameof(ContainerChoice.Label)));
-        ouLabel.SetBinding(FrameworkElement.ToolTipProperty, new Binding(nameof(ContainerChoice.Label)));
-        ouLabel.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis);
-        var ou = new ComboBox { ItemTemplate = new DataTemplate { VisualTree = ouLabel }, IsEnabled = false };
+        var ou = CreateContainerSelector();
         var nameFields = new Grid();
         nameFields.ColumnDefinitions.Add(new ColumnDefinition());
         nameFields.ColumnDefinitions.Add(new ColumnDefinition { Width = new(8) });
@@ -102,11 +98,7 @@ public partial class MainWindow
             {
                 var options = await service.Choices(target);
                 if (!form.IsVisible) return;
-                var destinations = options.Containers.Select(value => new ContainerChoice(value, target.DefaultContainer))
-                    .OrderBy(value => value.Label, StringComparer.CurrentCultureIgnoreCase).ToArray();
-                ou.ItemsSource = destinations;
-                ou.SelectedItem = destinations.FirstOrDefault(value => value.IsDefault);
-                ou.IsEnabled = destinations.Length > 0;
+                SetContainers(ou, options.Containers, target.DefaultContainer);
                 identity.Children.Remove(loading);
                 groups.Children.Clear();
                 computer.Children.Clear();
@@ -431,6 +423,24 @@ public partial class MainWindow
     {
         public bool IsDefault => string.Equals(Container.Dn, DefaultDn, StringComparison.OrdinalIgnoreCase);
         public string Label => $"{Container.Name}  ·  {Container.Dn}";
+    }
+
+    private static ComboBox CreateContainerSelector()
+    {
+        var label = new FrameworkElementFactory(typeof(TextBlock));
+        label.SetBinding(TextBlock.TextProperty, new Binding(nameof(ContainerChoice.Label)));
+        label.SetBinding(FrameworkElement.ToolTipProperty, new Binding(nameof(ContainerChoice.Label)));
+        label.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis);
+        return new ComboBox { ItemTemplate = new DataTemplate { VisualTree = label }, IsEnabled = false };
+    }
+
+    private static void SetContainers(ComboBox selector, DirectoryContainer[] options, string defaultDn)
+    {
+        var destinations = options.Select(value => new ContainerChoice(value, defaultDn))
+            .OrderBy(value => value.Label, StringComparer.CurrentCultureIgnoreCase).ToArray();
+        selector.ItemsSource = destinations;
+        selector.SelectedItem = destinations.FirstOrDefault(value => value.IsDefault);
+        selector.IsEnabled = destinations.Length > 0;
     }
 
     private sealed class ComputerPicker

@@ -6,7 +6,6 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
-using System.Windows.Shapes;
 using System.Windows.Threading;
 
 namespace DirectoryRivet;
@@ -299,18 +298,10 @@ internal sealed class FormWindow : Window
     {
         if (saving || dismissing) return;
         ClearError();
-        var originalContent = progressButton?.Content;
-        var originalMinimumWidth = progressButton?.MinWidth ?? 0;
-        var originalHelp = progressButton is null ? "" : AutomationProperties.GetHelpText(progressButton);
+        using var progress = progressButton is null ? null : new ButtonProgress(progressButton, "Working");
         try
         {
             saving = true;
-            if (progressButton is not null)
-            {
-                progressButton.MinWidth = Math.Max(originalMinimumWidth, progressButton.ActualWidth);
-                progressButton.Content = CreateSpinner(progressButton);
-                AutomationProperties.SetHelpText(progressButton, "Connecting");
-            }
             Body.IsEnabled = false;
             HeaderBelow.IsEnabled = false;
             footer.IsEnabled = leadingFooter.IsEnabled = false;
@@ -330,32 +321,7 @@ internal sealed class FormWindow : Window
             footer.IsEnabled = leadingFooter.IsEnabled = true;
             setupProgress.Visibility = Visibility.Collapsed;
             setupProgress.IsIndeterminate = false;
-            if (progressButton is not null)
-            {
-                progressButton.Content = originalContent;
-                progressButton.MinWidth = originalMinimumWidth;
-                AutomationProperties.SetHelpText(progressButton, originalHelp);
-            }
         }
-    }
-
-    private static Path CreateSpinner(Button button)
-    {
-        var rotation = new RotateTransform();
-        var spinner = new Path
-        {
-            Width = 16, Height = 16, StrokeThickness = 1.65,
-            Data = Geometry.Parse("M8,1.5 A6.5,6.5 0 1 1 2.4,4.7"),
-            StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
-            RenderTransform = rotation, RenderTransformOrigin = new Point(.5, .5)
-        };
-        spinner.SetBinding(Shape.StrokeProperty, new Binding(nameof(Button.Foreground)) { Source = button });
-        if (SystemParameters.ClientAreaAnimation)
-            rotation.BeginAnimation(RotateTransform.AngleProperty, new DoubleAnimation(0, 360, TimeSpan.FromMilliseconds(700))
-            {
-                RepeatBehavior = RepeatBehavior.Forever
-            });
-        return spinner;
     }
 
     private static bool HasOpenDropDown(DependencyObject parent) =>

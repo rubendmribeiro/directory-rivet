@@ -15,6 +15,7 @@ public partial class MainWindow : Window
     private readonly Button addButton;
     private readonly Button refreshButton;
     private readonly Button syncButton;
+    private readonly Button landingConnect;
     private Preferences preferences;
     private readonly IDirectoryService service;
     private DirectoryConnection? connection;
@@ -31,13 +32,17 @@ public partial class MainWindow : Window
         this.preferences = preferences;
         InitializeComponent();
         preferences.ApplyTheme();
-        var connect = ActionButton("Connect", "server-stack", "Primary", () => OpenConnection(settings: false));
-        LandingButtons.Children.Add(connect);
+        landingConnect = ActionButton("Connect", "server-stack", "Primary", () => OpenConnection(settings: false));
+        LandingButtons.Children.Add(landingConnect);
         syncButton = IconButton("Start Entra Connect sync", "arrow-path-rounded-square", async button =>
             await RunToolbar(button, Sync));
         refreshButton = IconButton("Refresh users", "arrow-path", async button =>
             await RunToolbar(button, () => computersPage ? ReloadComputers() : Reload()));
-        addButton = IconButton("New user", "plus", () => OpenNewUser());
+        addButton = IconButton("New user", "plus", () =>
+        {
+            if (computersPage) OpenNewComputer();
+            else OpenNewUser();
+        });
         foreach (var button in new[] { syncButton, refreshButton, addButton }) Tools.Children.Add(button);
 
         SourceInitialized += (_, _) => DesktopWindow.RoundMainWindow(this, Frame);
@@ -61,6 +66,7 @@ public partial class MainWindow : Window
 
     private Task ConnectFromLanding(DirectoryProfile profile) => RunToolbar(null, async () =>
     {
+        using var progress = new ButtonProgress(landingConnect, "Connecting");
         var target = await service.Connect(profile);
         SetDirectory(target, await service.Users(target));
         if (computersPage) await ReloadComputers();
@@ -164,13 +170,7 @@ public partial class MainWindow : Window
         Feedback.Visibility = Visibility.Collapsed;
         UpdateButtons();
         var spin = RefreshSpin.Start(trigger);
-        var landingBusy = connection is null;
-        if (landingBusy) ShowFeedback("Connecting…");
-        try
-        {
-            await action();
-            if (landingBusy) Feedback.Visibility = Visibility.Collapsed;
-        }
+        try { await action(); }
         catch (Exception failure) { ShowFeedback(ErrorText(failure), error: true); }
         finally
         {
@@ -282,7 +282,10 @@ public partial class MainWindow : Window
         Table.Visibility = connection is not null && !computersPage ? Visibility.Visible : Visibility.Collapsed;
         ComputerTable.Visibility = connection is not null && computersPage && computerInventory is not null
             ? Visibility.Visible : Visibility.Collapsed;
-        addButton.Visibility = syncButton.Visibility = computersPage ? Visibility.Collapsed : Visibility.Visible;
+        syncButton.Visibility = computersPage ? Visibility.Collapsed : Visibility.Visible;
+        var add = computersPage ? "New computer" : "New user";
+        addButton.ToolTip = add;
+        AutomationProperties.SetName(addButton, add);
         var find = computersPage ? "Find computers" : "Find users";
         SearchToggle.ToolTip = find;
         AutomationProperties.SetName(SearchToggle, find);

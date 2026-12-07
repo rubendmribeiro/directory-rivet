@@ -38,6 +38,7 @@ function Get-DirectoryGroups {
 
 function Get-DirectoryUsers {
     $clauses = '(objectCategory=person)(objectClass=user)(sAMAccountType=805306368)(!(isCriticalSystemObject=TRUE))'
+    $clauses += '(!(sAMAccountName=WDeployAdmin))(!(sAMAccountName=WDeployConfigWriter))'
     $schema = (Get-ADRootDSE -Server $server).SchemaNamingContext
     $recipientType = 'msExchRecipientTypeDetails'
     $hasExchange = Get-ADObject -Server $server -SearchBase $schema -SearchScope OneLevel -ResultSetSize 1 `
@@ -52,7 +53,18 @@ function Get-DirectoryUsers {
     }
 
     Get-ADUser -LDAPFilter "(&$clauses)" -Server $server -Properties DisplayName, mail |
+        Where-Object { $_.SamAccountName -notmatch '^MSOL_[0-9a-f]{12}$' } |
         ForEach-Object { Convert-DirectoryUser $_ }
+}
+
+function Get-DirectoryContainers([string] $defaultContainer) {
+    $ous = @(Get-ADOrganizationalUnit -Filter '*' -Server $server -Properties uPNSuffixes |
+        ForEach-Object { @{ Name = $_.Name; Dn = $_.DistinguishedName; UpnSuffixes = @($_.uPNSuffixes | Where-Object { $_ }) } })
+    if ($defaultContainer -and $defaultContainer -notin $ous.Dn) {
+        $container = Get-ADObject -Identity $defaultContainer -Server $server
+        $ous += @{ Name = $container.Name; Dn = $container.DistinguishedName; UpnSuffixes = @() }
+    }
+    $ous
 }
 
 function Get-PrimaryGroupSid($user) {
@@ -203,6 +215,7 @@ try {
             $forest = Get-ADForest -Server $server
             @{
                 Domain = $domain.DNSRoot; Controller = $server; DefaultContainer = $domain.UsersContainer
+                DefaultComputersContainer = $domain.ComputersContainer
                 UpnSuffixes = @(@($domain.DNSRoot; $forest.UPNSuffixes) | Where-Object { $_ } | Select-Object -Unique)
             }
         }
@@ -212,13 +225,10 @@ try {
         'choices' {
             $groups = @(Get-DirectoryGroups)
             $computers = @(Get-DirectoryComputers)
-            $ous = @(Get-ADOrganizationalUnit -Filter '*' -Server $server -Properties uPNSuffixes |
-                ForEach-Object { @{ Name = $_.Name; Dn = $_.DistinguishedName; UpnSuffixes = @($_.uPNSuffixes | Where-Object { $_ }) } })
-            if ($request.DefaultContainer -notin $ous.Dn) {
-                $container = Get-ADObject -Identity $request.DefaultContainer -Server $server
-                $ous += @{ Name = $container.Name; Dn = $container.DistinguishedName; UpnSuffixes = @() }
-            }
-            @{ Groups = $groups; Computers = $computers; Containers = $ous }
+            @{ Groups = $groups; Computers = $computers; Containers = @(Get-DirectoryContainers $request.DefaultContainer) }
+        }
+        'containers' {
+            @{ Items = @(Get-DirectoryContainers $request.DefaultContainer) }
         }
         'computers' {
             @{ Items = @(Get-DirectoryComputers) }
@@ -237,6 +247,14 @@ try {
                 } catch { $manager = $dn }
             }
             @{ Computer = (Convert-DirectoryComputer $computer); ManagerLabel = $manager }
+        }
+        'create-computer' {
+            $inputComputer = $request.Computer
+            $parameters = @{
+                Name = $inputComputer.Name; SamAccountName = $inputComputer.Name + '$'
+                Path = $inputComputer.Container; Server = $server; Enabled = $true
+            }
+            Convert-DirectoryComputer (New-ADComputer @parameters -PassThru)
         }
         'details' {
             $user = Get-ADUser -Identity ([guid]$request.User) -Server $server -Properties GivenName, Surname, DisplayName, mail, memberOf, primaryGroupID

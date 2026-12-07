@@ -20,7 +20,7 @@ internal sealed record DirectoryProfile(string Domain = "", string Controller = 
     private static bool IsDnsName(string host) => host.Contains('.') && Uri.CheckHostName(host) == UriHostNameType.Dns;
 }
 
-internal sealed record DirectoryConnection(string Domain, string Controller, string DefaultContainer, string[] UpnSuffixes);
+internal sealed record DirectoryConnection(string Domain, string Controller, string DefaultContainer, string[] UpnSuffixes, string DefaultComputersContainer);
 internal sealed record DirectoryUser(Guid Id, string Name, string Display, string Login, string Upn, string Email, bool Enabled)
 {
     public string Label => string.IsNullOrWhiteSpace(Display) ? Name : Display;
@@ -50,6 +50,18 @@ internal sealed record DirectoryUserEdit(string? First, string? Last, string? Di
 }
 internal sealed record DirectoryCreateResult(Guid Id, string[] Issues);
 internal sealed record DirectoryGroupEditResult(Guid[] Added, Guid[] Removed, string[] Issues);
+internal sealed record NewDirectoryComputer(string Name, string Container)
+{
+    private static readonly Regex NamePattern = new("^[A-Za-z0-9](?:[A-Za-z0-9-]{0,13}[A-Za-z0-9])?$", RegexOptions.CultureInvariant);
+
+    public void Validate()
+    {
+        if (!NamePattern.IsMatch(Name) || Name.All(char.IsAsciiDigit))
+            throw new ArgumentException("Enter a Windows computer name up to 15 characters, using letters, digits and internal hyphens.");
+        if (string.IsNullOrWhiteSpace(Container))
+            throw new ArgumentException("Select the destination OU or container.");
+    }
+}
 internal sealed record NewDirectoryUser(string First, string Last, string Display, string Email, string Login, string Suffix,
     string Container, string Password, Guid[] Groups, Guid? Computer)
 {
@@ -89,6 +101,8 @@ internal interface IDirectoryService
     Task<DirectoryGroup[]> Groups(DirectoryConnection connection);
     Task<DirectoryComputer[]> Computers(DirectoryConnection connection);
     Task<DirectoryComputerDetail> Computer(DirectoryConnection connection, Guid computer);
+    Task<DirectoryContainer[]> ComputerContainers(DirectoryConnection connection);
+    Task<DirectoryComputer> CreateComputer(DirectoryConnection connection, NewDirectoryComputer computer);
     Task<DirectoryUserDetail> Details(DirectoryConnection connection, Guid user);
     Task<DirectoryCreateResult> Create(DirectoryConnection connection, NewDirectoryUser user);
     Task EditUser(DirectoryConnection connection, Guid user, DirectoryUserEdit edit);

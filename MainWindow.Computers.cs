@@ -11,10 +11,52 @@ public partial class MainWindow
 
     private async Task ReloadComputers()
     {
-        computerInventory = (await service.Computers(connection!))
-            .OrderBy(computer => computer.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
+        SetComputers(await service.Computers(connection!));
+    }
+
+    private void SetComputers(IEnumerable<DirectoryComputer> computers)
+    {
+        computerInventory = computers.OrderBy(computer => computer.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
         if (computersPage) ComputerTable.Visibility = Visibility.Visible;
         FilterComputers();
+    }
+
+    private void OpenNewComputer()
+    {
+        if (connection is not { } target || busy) return;
+        var form = new FormWindow(this, "New computer", target.Domain, width: 525, drawer: true);
+        var name = form.TextField("Computer name");
+        var container = form.Field("Organizational unit or container", CreateContainerSelector());
+        DirectoryComputer? result = null;
+        var create = form.FooterButton("Create computer", "Primary", async button => await form.Execute(async () =>
+        {
+            var input = new NewDirectoryComputer(name.Text.Trim(), (container.SelectedItem as ContainerChoice)?.Container.Dn ?? "");
+            result = await service.CreateComputer(target, input);
+        }, button));
+        create.IsDefault = true;
+        create.IsEnabled = false;
+        form.Loaded += async (_, _) =>
+        {
+            using (new ButtonProgress(create, "Loading organizational units"))
+            {
+                try
+                {
+                    var destinations = await service.ComputerContainers(target);
+                    if (!form.IsVisible) return;
+                    SetContainers(container, destinations, target.DefaultComputersContainer);
+                }
+                catch (Exception failure)
+                {
+                    if (form.IsVisible) form.ShowError(ErrorText(failure));
+                }
+            }
+            create.IsEnabled = container.IsEnabled;
+        };
+        if (form.ShowDialog() != true || result is null) return;
+        FilterText.Clear();
+        SetComputers((computerInventory ?? []).Where(computer => computer.Id != result.Id).Append(result));
+        ComputerList.ScrollIntoView(result);
+        ShowFeedback("Computer account created.");
     }
 
     private void FilterComputers()
