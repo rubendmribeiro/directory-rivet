@@ -1,0 +1,386 @@
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Data;
+using System.Windows.Input;
+using System.Windows.Media;
+
+namespace DirectoryRivet;
+
+public partial class MainWindow
+{
+    private async void OpenNewUser()
+    {
+        if (connection is not { } target || busy) return;
+        var form = new FormWindow(this, "New user", target.Domain, width: 555, drawer: true);
+        var identity = new StackPanel();
+        var groups = new StackPanel();
+        var computer = new StackPanel();
+        SetTabs(form, ("General", "user", identity), ("Groups", "users", groups), ("Computer", "computer-desktop", computer));
+        var first = new TextBox { MaxLength = 64 };
+        var last = new TextBox { MaxLength = 64 };
+        var display = new TextBox { MaxLength = 256 };
+        var email = new TextBox { MaxLength = 254 };
+        var login = new TextBox { MaxLength = 20 };
+        var password = new PasswordBox();
+        var suffix = new ComboBox();
+        AutomationProperties.SetName(suffix, "Logon suffix");
+        var ouLabel = new FrameworkElementFactory(typeof(TextBlock));
+        ouLabel.SetBinding(TextBlock.TextProperty, new Binding(nameof(ContainerChoice.Label)));
+        ouLabel.SetBinding(FrameworkElement.ToolTipProperty, new Binding(nameof(ContainerChoice.Label)));
+        ouLabel.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis);
+        var ou = new ComboBox { ItemTemplate = new DataTemplate { VisualTree = ouLabel }, IsEnabled = false };
+        var nameFields = new Grid();
+        nameFields.ColumnDefinitions.Add(new ColumnDefinition());
+        nameFields.ColumnDefinitions.Add(new ColumnDefinition { Width = new(8) });
+        nameFields.ColumnDefinitions.Add(new ColumnDefinition());
+        var family = Field("Last name", last);
+        Grid.SetColumn(family, 2);
+        nameFields.Children.Add(Field("First name", first));
+        nameFields.Children.Add(family);
+        identity.Children.Add(nameFields);
+        var logonFields = new Grid();
+        logonFields.ColumnDefinitions.Add(new ColumnDefinition { Width = new(1, GridUnitType.Star) });
+        logonFields.ColumnDefinitions.Add(new ColumnDefinition { Width = new(8) });
+        logonFields.ColumnDefinitions.Add(new ColumnDefinition { Width = new(1, GridUnitType.Star) });
+        Grid.SetColumn(suffix, 2);
+        logonFields.Children.Add(login);
+        logonFields.Children.Add(suffix);
+        foreach (var field in new[]
+        {
+            Field("Display name", display), Field("Email", email), Field("User logon name", logonFields, login),
+            Field("Organizational unit or container", ou), Field("Temporary password", password)
+        }) identity.Children.Add(field);
+        identity.Children.Add(Txt("The user will change this password at first sign-in.", 12, "Muted"));
+        ou.SelectionChanged += (_, _) => UpdateSuffixes();
+        UpdateSuffixes();
+
+        void UpdateSuffixes()
+        {
+            var selected = suffix.SelectedItem as string;
+            var unitSuffixes = (ou.SelectedItem as ContainerChoice)?.Container.UpnSuffixes ?? [];
+            var allowed = target.UpnSuffixes.Concat(unitSuffixes)
+                .Distinct(StringComparer.OrdinalIgnoreCase).Select(value => "@" + value).ToArray();
+            suffix.ItemsSource = allowed;
+            suffix.SelectedItem = allowed.FirstOrDefault(value => string.Equals(value, selected, StringComparison.OrdinalIgnoreCase))
+                ?? allowed.FirstOrDefault();
+        }
+        var suggestedDisplay = "";
+        var suggestedLogin = "";
+        first.TextChanged += UpdateSuggestions;
+        last.TextChanged += UpdateSuggestions;
+        void UpdateSuggestions(object sender, TextChangedEventArgs args)
+        {
+            var nextDisplay = (first.Text.Trim() + " " + last.Text.Trim()).Trim();
+            var nextLogin = NewDirectoryUser.SuggestedLogin(first.Text.Trim(), last.Text.Trim());
+            if (display.Text == suggestedDisplay) display.Text = nextDisplay;
+            if (login.Text == suggestedLogin) login.Text = nextLogin;
+            suggestedDisplay = nextDisplay;
+            suggestedLogin = nextLogin;
+        }
+
+        var selectedGroups = new HashSet<Guid>();
+        ComputerPicker? computerPicker = null;
+        DirectoryCreateResult? result = null;
+        var create = form.FooterButton("Create user", "Primary", async () => await form.Execute(async () =>
+        {
+            var input = new NewDirectoryUser(first.Text.Trim(), last.Text.Trim(), display.Text.Trim(), email.Text.Trim(), login.Text.Trim(),
+                (suffix.SelectedItem as string)?.TrimStart('@') ?? "", (ou.SelectedItem as ContainerChoice)?.Container.Dn ?? "",
+                password.Password, selectedGroups.ToArray(), computerPicker?.Selected?.Id);
+            input.Validate();
+            result = await service.Create(target, input);
+            password.Clear();
+        }));
+        create.IsDefault = true;
+        create.IsEnabled = false;
+        var loading = Txt("Loading groups, computers and organizational units…", 12, "Muted");
+        identity.Children.Add(loading);
+        groups.Children.Add(Txt("Loading groups…", 12, "Muted"));
+        computer.Children.Add(Txt("Loading computers…", 12, "Muted"));
+        form.Loaded += async (_, _) =>
+        {
+            try
+            {
+                var options = await service.Choices(target);
+                if (!form.IsVisible) return;
+                var destinations = options.Containers.Select(value => new ContainerChoice(value, target.DefaultContainer))
+                    .OrderBy(value => value.Label, StringComparer.CurrentCultureIgnoreCase).ToArray();
+                ou.ItemsSource = destinations;
+                ou.SelectedItem = destinations.FirstOrDefault(value => value.IsDefault);
+                ou.IsEnabled = destinations.Length > 0;
+                identity.Children.Remove(loading);
+                groups.Children.Clear();
+                computer.Children.Clear();
+                BuildGroupPicker(groups, options.Groups, selectedGroups);
+                computerPicker = new ComputerPicker(computer, options.Computers);
+                create.IsEnabled = ou.IsEnabled;
+            }
+            catch (Exception failure)
+            {
+                if (!form.IsVisible) return;
+                identity.Children.Remove(loading);
+                groups.Children.Clear();
+                computer.Children.Clear();
+                form.ShowError(ErrorText(failure));
+            }
+        };
+        var confirmed = form.ShowDialog() == true;
+        password.Clear();
+        if (!confirmed || result is null) return;
+        await RunToolbar(refreshButton, async () =>
+        {
+            var issues = result.Issues.ToList();
+            try { await Reload(); }
+            catch (Exception failure) { issues.Add("User list: " + ErrorText(failure)); }
+            var profile = CurrentProfile;
+            if (profile.SyncOnCreate && result.Issues.Length == 0)
+            {
+                try
+                {
+                    await service.Sync(profile.SyncServer);
+                    if (issues.Count == 0) ShowFeedback("User created. Entra Connect delta sync started.");
+                }
+                catch (Exception failure) { issues.Add("Entra Connect sync: " + ErrorText(failure)); }
+            }
+            else if (issues.Count == 0) ShowFeedback("User created.");
+            if (issues.Count > 0)
+            {
+                var lines = issues.Select(issue => issue.StartsWith("Account created.", StringComparison.Ordinal)
+                    ? issue["Account created. ".Length..] : issue);
+                ShowFeedback("User created with pending items." + Environment.NewLine + string.Join(Environment.NewLine, lines), error: true);
+            }
+        });
+    }
+
+    private void OpenDetails(DirectoryUser record)
+    {
+        if (connection is not { } target || busy) return;
+        var form = new FormWindow(this, record.Label, record.Upn, "Close", width: 555, drawer: true);
+        var general = new StackPanel();
+        var groups = new StackPanel();
+        var computers = new StackPanel();
+        var retry = form.FooterButton("Retry", "QuietButton", () => { }, "arrow-path", leading: true);
+        retry.Click += async (_, _) => await LoadDetails();
+        retry.Visibility = Visibility.Collapsed;
+        SetTabs(form, ("General", "user", general), ("Groups", "users", groups), ("Computers", "computer-desktop", computers));
+        foreach (var (label, value) in new[]
+        {
+            ("Display name", record.Label), ("User logon name", record.LogonName), ("Email", record.Email), ("Status", record.Enabled ? "Enabled" : "Disabled")
+        }) general.Children.Add(DetailLine(label, value));
+        form.Loaded += async (_, _) => await LoadDetails();
+        form.ShowDialog();
+
+        async Task LoadDetails()
+        {
+            form.ClearError();
+            retry.Visibility = Visibility.Collapsed;
+            groups.Children.Clear();
+            computers.Children.Clear();
+            groups.Children.Add(Txt("Loading groups…", 12, "Muted"));
+            computers.Children.Add(Txt("Loading computers…", 12, "Muted"));
+            try
+            {
+                var recordDetail = await service.Details(target, record.Id);
+                if (!form.IsVisible) return;
+                groups.Children.Clear();
+                computers.Children.Clear();
+                if (general.Children.Count == 4) general.Children.Add(DetailLine("Directory path", recordDetail.Dn));
+                foreach (var group in recordDetail.Groups.OrderBy(group => group.Name, StringComparer.CurrentCultureIgnoreCase))
+                    groups.Children.Add(ResourceRow("users", group.Name, GroupDetail(group)));
+                if (recordDetail.Groups.Length == 0) groups.Children.Add(Txt("No group memberships.", 12, "Muted"));
+                foreach (var device in recordDetail.Computers.OrderBy(computer => computer.Name, StringComparer.CurrentCultureIgnoreCase))
+                    computers.Children.Add(ResourceRow("computer-desktop", device.Name, device.Dns));
+                if (recordDetail.Computers.Length == 0) computers.Children.Add(Txt("No computers assigned.", 12, "Muted"));
+                var assign = ActionButton("Assign computer", "plus", null, async () =>
+                {
+                    if (AssignComputer(form, target, record)) await LoadDetails();
+                });
+                assign.HorizontalAlignment = HorizontalAlignment.Left;
+                assign.Margin = new Thickness(0, 7, 0, 0);
+                computers.Children.Add(assign);
+            }
+            catch (Exception failure)
+            {
+                if (!form.IsVisible) return;
+                groups.Children.Clear();
+                computers.Children.Clear();
+                form.ShowError(ErrorText(failure));
+                retry.Visibility = Visibility.Visible;
+            }
+        }
+    }
+
+    private bool AssignComputer(FormWindow owner, DirectoryConnection target, DirectoryUser user)
+    {
+        var form = new FormWindow(owner, "Assign computer", user.Label, width: 530, drawer: true);
+        var loading = Txt("Loading computers…", 12, "Muted");
+        form.Body.Children.Add(loading);
+        ComputerPicker? picker = null;
+        var save = form.FooterButton("Assign", "Primary", async () => await form.Execute(async () =>
+        {
+            if (picker?.Selected is not { } device) throw new InvalidOperationException("Select a computer.");
+            await service.Assign(target, user.Id, device.Id);
+        }));
+        save.IsEnabled = false;
+        form.Loaded += async (_, _) =>
+        {
+            try
+            {
+                var data = await service.Choices(target);
+                if (!form.IsVisible) return;
+                form.Body.Children.Remove(loading);
+                picker = new ComputerPicker(form.Body, data.Computers, required: true);
+                save.IsEnabled = true;
+            }
+            catch (Exception failure)
+            {
+                if (!form.IsVisible) return;
+                form.Body.Children.Remove(loading);
+                form.ShowError(ErrorText(failure));
+            }
+        };
+        return form.ShowDialog() == true;
+    }
+
+    private static void SetTabs(FormWindow form, params (string Title, string Icon, StackPanel Body)[] items)
+    {
+        var tabs = new TabControl { Style = StyleFor("DetailTabs"), Margin = new Thickness(13, 0, 0, 0) };
+        foreach (var (title, icon, body) in items)
+        {
+            var tab = new TabItem { Style = StyleFor("DetailTab"), Tag = body };
+            AutomationProperties.SetName(tab, title);
+            tab.Header = GlyphLabel(title, icon, tab, 12);
+            tabs.Items.Add(tab);
+        }
+        tabs.SelectionChanged += (_, args) =>
+        {
+            if (args.Source != tabs || tabs.SelectedItem is not TabItem { Tag: StackPanel current }) return;
+            form.Body.Children.Clear();
+            form.Body.Children.Add(current);
+            if (form.BodyViewport.Children[0] is ScrollViewer scroll) scroll.ScrollToTop();
+            AnimatePage(current);
+        };
+        form.HeaderBelow.Children.Add(tabs);
+        tabs.SelectedIndex = 0;
+    }
+
+    private static FrameworkElement Field(string label, FrameworkElement input, FrameworkElement? labelledInput = null)
+    {
+        var caption = Txt(label, 12, "Text", true);
+        caption.Margin = new Thickness(0, 0, 0, 4);
+        AutomationProperties.SetLabeledBy(labelledInput ?? input, caption);
+        return new StackPanel { Margin = new Thickness(0, 0, 0, 9), Children = { caption, input } };
+    }
+
+    private static FrameworkElement DetailLine(string label, string value)
+    {
+        var heading = Txt(label, 12, "Muted", wrap: false);
+        heading.Width = 122;
+        heading.VerticalAlignment = VerticalAlignment.Top;
+        DockPanel.SetDock(heading, Dock.Left);
+        return new DockPanel { Margin = new Thickness(0, 0, 0, 10), Children = { heading, Txt(value.Length == 0 ? "None" : value) } };
+    }
+
+    private static Border ResourceRow(string icon, string title, string? detail = null)
+    {
+        var glyph = new Hero { NameOfIcon = icon, Width = 15, Height = 15, Ink = Brush("Muted"), Margin = new Thickness(0, 0, 9, 0) };
+        var content = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { Txt(title, bold: true) } };
+        if (!string.IsNullOrEmpty(detail)) content.Children.Add(Txt(detail, 11, "Muted"));
+        return new Border
+        {
+            Background = Brush("Inset"), CornerRadius = new CornerRadius(6), Margin = new Thickness(0, 0, 0, 4),
+            Padding = new Thickness(9, 7, 9, 7), Child = new DockPanel { Children = { glyph, content } }
+        };
+    }
+
+    private static void BuildGroupPicker(StackPanel panel, DirectoryGroup[] groups, HashSet<Guid> selected)
+    {
+        var search = new TextBox();
+        var count = Txt("0 selected", 12, "Muted");
+        count.Margin = new Thickness(0, 0, 0, 7);
+        var rows = new StackPanel();
+        panel.Children.Add(Field("Find groups", search));
+        panel.Children.Add(count);
+        panel.Children.Add(new ScrollViewer { Content = rows, MaxHeight = 370, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        var sorted = groups.OrderBy(group => group.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
+        search.TextChanged += (_, _) => Update();
+        Update();
+
+        void Update()
+        {
+            rows.Children.Clear();
+            var matches = sorted.Where(group => Matches(search.Text.Trim(), group.Name, group.Dn)).Take(101).ToArray();
+            foreach (var group in matches.Take(100))
+            {
+                var label = new StackPanel { Children = { Txt(group.Name, bold: true), Txt(GroupDetail(group), 11, "Muted") } };
+                var check = new CheckBox { Style = StyleFor("SelectionCheckBox"), IsChecked = selected.Contains(group.Id), Content = label };
+                AutomationProperties.SetName(check, group.Name);
+                check.Checked += (_, _) => { selected.Add(group.Id); UpdateCount(); };
+                check.Unchecked += (_, _) => { selected.Remove(group.Id); UpdateCount(); };
+                rows.Children.Add(new Border { Background = Brush("Inset"), CornerRadius = new CornerRadius(6), Child = check,
+                    Margin = new Thickness(0, 0, 5, 4), Padding = new Thickness(8, 6, 8, 6) });
+            }
+            if (matches.Length > 100) rows.Children.Add(Txt("Search to see more groups.", 12, "Muted"));
+            if (matches.Length == 0) rows.Children.Add(Txt("No groups match.", 12, "Muted"));
+            UpdateCount();
+        }
+
+        void UpdateCount() => count.Text = $"{selected.Count} selected";
+    }
+
+    private static string GroupDetail(DirectoryGroup group) => $"{group.Category}  ·  {group.Dn}";
+
+    private sealed record ContainerChoice(DirectoryContainer Container, string DefaultDn)
+    {
+        public bool IsDefault => string.Equals(Container.Dn, DefaultDn, StringComparison.OrdinalIgnoreCase);
+        public string Label => $"{Container.Name}  ·  {Container.Dn}";
+    }
+
+    private sealed class ComputerPicker
+    {
+        public DirectoryComputer? Selected { get; private set; }
+
+        public ComputerPicker(StackPanel panel, DirectoryComputer[] computers, bool required = false)
+        {
+            var available = computers.Where(computer => computer.ManagedBy.Length == 0)
+                .OrderBy(computer => computer.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
+            var search = new TextBox();
+            var chosen = Txt(required ? "Select an available computer." : "No computer selected.", 12, "Muted");
+            var found = new TextBlock { Style = StyleFor("MutedText"), FontSize = 12 };
+            var clear = ActionButton("Clear", null, "QuietButton", () => Selected = null);
+            clear.Padding = new Thickness(8, 2, 8, 2);
+            DockPanel.SetDock(clear, Dock.Right);
+            var rows = new StackPanel();
+            panel.Children.Add(Field("Find unassigned computers", search));
+            panel.Children.Add(new DockPanel { Margin = new Thickness(0, 0, 0, 6), Children = { clear, chosen } });
+            panel.Children.Add(new ScrollViewer { Content = rows, MaxHeight = 370, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+            clear.Click += (_, _) => Update();
+            search.TextChanged += (_, _) => Update();
+            Update();
+
+            void Update()
+            {
+                clear.Visibility = Selected is null ? Visibility.Collapsed : Visibility.Visible;
+                chosen.Text = Selected?.Label ?? (required ? "Select an available computer." : "No computer selected.");
+                rows.Children.Clear();
+                var choices = available.Where(computer => Matches(search.Text.Trim(), computer.Name, computer.Dns)).Take(101).ToArray();
+                foreach (var candidate in choices.Take(100))
+                {
+                    var item = ResourceRow("computer-desktop", candidate.Name, candidate.Dns);
+                    if (candidate.Id == Selected?.Id) item.BorderBrush = Brush("Accent");
+                    item.BorderThickness = new Thickness(1);
+                    var button = new Button
+                    {
+                        Style = StyleFor("RowTitle"), Content = item, Cursor = Cursors.Hand,
+                        HorizontalContentAlignment = HorizontalAlignment.Stretch, HorizontalAlignment = HorizontalAlignment.Stretch
+                    };
+                    AutomationProperties.SetName(button, candidate.Name);
+                    button.Click += (_, _) => { Selected = candidate; Update(); };
+                    rows.Children.Add(button);
+                }
+                found.Text = choices.Length == 0 ? "No available computers match." : "Search to see more computers.";
+                if (choices.Length is 0 or > 100) rows.Children.Add(found);
+            }
+        }
+    }
+}
