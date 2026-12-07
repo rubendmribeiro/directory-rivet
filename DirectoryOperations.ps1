@@ -36,6 +36,25 @@ function Get-DirectoryGroups {
     Get-ADGroup -Filter '*' -Server $server | ForEach-Object { Convert-DirectoryGroup $_ }
 }
 
+function Get-DirectoryUsers {
+    $clauses = '(objectCategory=person)(objectClass=user)(sAMAccountType=805306368)(!(isCriticalSystemObject=TRUE))'
+    $schema = (Get-ADRootDSE -Server $server).SchemaNamingContext
+    $recipientType = 'msExchRecipientTypeDetails'
+    $hasExchange = Get-ADObject -Server $server -SearchBase $schema -SearchScope OneLevel -ResultSetSize 1 `
+        -LDAPFilter "(lDAPDisplayName=$recipientType)"
+    if ($hasExchange) {
+        $userRecipientTypes = [ordered]@{
+            None = 0; UserMailbox = 1; LinkedMailbox = 2; LegacyMailbox = 8; MailUser = 128
+            User = 65536; DisabledUser = 2097152; LinkedUser = 33554432; RemoteUserMailbox = 2147483648L
+        }
+        $allowed = $userRecipientTypes.Values | ForEach-Object { "($recipientType=$_)" }
+        $clauses += "(|(!($recipientType=*))$($allowed -join ''))"
+    }
+
+    Get-ADUser -LDAPFilter "(&$clauses)" -Server $server -Properties DisplayName, mail |
+        ForEach-Object { Convert-DirectoryUser $_ }
+}
+
 function Get-PrimaryGroupSid($user) {
     if ($user.primaryGroupID) { $user.SID.AccountDomainSid.Value + '-' + $user.primaryGroupID }
 }
@@ -188,9 +207,7 @@ try {
             }
         }
         'users' {
-            $rows = @(Get-ADUser -Filter '*' -Server $server -Properties DisplayName, mail |
-                ForEach-Object { Convert-DirectoryUser $_ })
-            @{ Items = $rows }
+            @{ Items = @(Get-DirectoryUsers) }
         }
         'choices' {
             $groups = @(Get-DirectoryGroups)
