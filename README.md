@@ -12,15 +12,15 @@ Connection settings are created on first setup under `%LOCALAPPDATA%\Directory R
 
 ## Create users
 
-The **+** button opens a drawer with **General**, **Groups** and **Computer** tabs. Set the destination OU or container and a temporary password. The new user changes that password on first sign-in. Select existing groups and an optional unassigned computer. Existing accounts also have a **Computers** tab for new assignments.
+The **+** button opens a drawer with **General**, **Groups** and **Computer** tabs. Set the destination OU or container and a temporary password. The new user changes that password on first sign-in. Select existing groups and an optional unassigned computer. Open an existing user to edit their profile or direct group memberships. The user's **Computers** tab also supports new assignments.
 
 The **User logon name** field combines the account name and a UPN suffix. The app reads available suffixes from the connected domain, forest and selected OU. Each user has a menu to open their details, enable or disable the account, or delete it after confirmation.
 
-Computer assignment writes the [Managed by attribute](https://learn.microsoft.com/windows/win32/adschema/a-managedby) on the computer's AD object. An occupied assignment requires separate administrative review. The association records who manages the device. Sign-in permissions and endpoint enrollment are controlled separately.
+**Computers** lists directory computer accounts, their enabled state and their assignment count. Open a computer to view or remove its [Managed by assignment](https://learn.microsoft.com/windows/win32/adschema/a-managedby). Active Directory stores one manager per computer. Sign-in permissions and endpoint enrollment are controlled separately.
 
 ## Microsoft Entra Connect
 
-In **Settings**, enter the active Entra Connect Sync server's DNS name. Enter `.` if ADSync runs on the same computer. Remote sync uses Windows PowerShell remoting with Kerberos and requires access to the server and its ADSync commands.
+By default, sync uses the local Entra Connect installation if this computer belongs to the connected domain. Otherwise, it runs on the connected domain controller. If Entra Connect runs elsewhere, expand **Use a different sync server** in **Settings** and enter its DNS name. Enter `.` to select this computer explicitly. Remote sync uses Windows PowerShell remoting with Kerberos and requires access to the server and its ADSync commands.
 
 Use the toolbar sync button or enable sync after user creation. The app reports when Entra Connect accepts a [delta sync cycle](https://learn.microsoft.com/entra/identity/hybrid/connect/how-to-connect-sync-feature-scheduler). Export timing and OU filtering follow the existing Entra Connect configuration.
 

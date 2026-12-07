@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Net.NetworkInformation;
 using System.Text;
 using System.Text.Json;
 
@@ -41,6 +42,15 @@ internal sealed class WindowsDirectory : IDirectoryService
     public Task<DirectoryChoices> Choices(DirectoryConnection connection) =>
         Call<DirectoryChoices>(new { Action = "choices", connection.Controller, connection.DefaultContainer });
 
+    public async Task<DirectoryGroup[]> Groups(DirectoryConnection connection) =>
+        (await Call<GroupList>(new { Action = "groups", connection.Controller })).Items;
+
+    public async Task<DirectoryComputer[]> Computers(DirectoryConnection connection) =>
+        (await Call<ComputerList>(new { Action = "computers", connection.Controller })).Items;
+
+    public Task<DirectoryComputerDetail> Computer(DirectoryConnection connection, Guid computer) =>
+        Call<DirectoryComputerDetail>(new { Action = "computer", connection.Controller, Computer = computer });
+
     public Task<DirectoryUserDetail> Details(DirectoryConnection connection, Guid user) =>
         Call<DirectoryUserDetail>(new { Action = "details", connection.Controller, User = user });
 
@@ -53,16 +63,29 @@ internal sealed class WindowsDirectory : IDirectoryService
     public Task Assign(DirectoryConnection connection, Guid user, Guid computer) =>
         Call<JsonElement>(new { Action = "assign", connection.Controller, User = user, Computer = computer }, writing: true);
 
+    public Task EditUser(DirectoryConnection connection, Guid user, DirectoryUserEdit edit)
+    {
+        edit.Validate();
+        return Call<JsonElement>(new { Action = "edit-user", connection.Controller, User = user, Edit = edit }, writing: true);
+    }
+
+    public Task<DirectoryGroupEditResult> EditGroups(DirectoryConnection connection, Guid user, Guid[] add, Guid[] remove) =>
+        Call<DirectoryGroupEditResult>(new { Action = "edit-groups", connection.Controller, User = user, Add = add, Remove = remove }, writing: true);
+
+    public Task Unassign(DirectoryConnection connection, Guid computer, string expectedManager) =>
+        Call<JsonElement>(new { Action = "unassign", connection.Controller, Computer = computer, Manager = expectedManager }, writing: true);
+
     public Task SetEnabled(DirectoryConnection connection, Guid user, bool enabled) =>
         Call<JsonElement>(new { Action = "set-enabled", connection.Controller, User = user, Enabled = enabled }, writing: true);
 
     public Task Delete(DirectoryConnection connection, Guid user) =>
         Call<JsonElement>(new { Action = "delete", connection.Controller, User = user }, writing: true);
 
-    public Task Sync(string server)
+    public Task Sync(DirectoryConnection connection, string serverOverride)
     {
-        if (string.IsNullOrEmpty(server)) throw new InvalidOperationException("Set the Entra Connect server in Settings.");
-        return Call<JsonElement>(new { Action = "sync", SyncServer = server }, writing: true);
+        var localDomain = IPGlobalProperties.GetIPGlobalProperties().DomainName;
+        var canUseLocal = string.Equals(localDomain, connection.Domain, StringComparison.OrdinalIgnoreCase);
+        return Call<JsonElement>(new { Action = "sync", connection.Controller, SyncServer = serverOverride, CanUseLocal = canUseLocal }, writing: true);
     }
 
     private static async Task<T> Call<T>(object request, bool writing = false, bool installingRsat = false)
@@ -114,6 +137,8 @@ internal sealed class WindowsDirectory : IDirectoryService
     }
 
     private sealed record UserList(DirectoryUser[] Items);
+    private sealed record GroupList(DirectoryGroup[] Items);
+    private sealed record ComputerList(DirectoryComputer[] Items);
     private sealed record Response<T>(T? Data, string? Error, string? ErrorCode);
 
     private sealed class DirectoryOperationException(string message, string? code) : Exception(message)

@@ -14,8 +14,6 @@ internal sealed record DirectoryProfile(string Domain = "", string Controller = 
             throw new ArgumentException("Enter the domain controller's full DNS name.");
         if (SyncServer.Length != 0 && SyncServer != "." && !IsDnsName(SyncServer))
             throw new ArgumentException("Enter the Entra Connect server's full DNS name, or . for this computer.");
-        if (SyncOnCreate && SyncServer.Length == 0)
-            throw new ArgumentException("Enter the Entra Connect server to enable automatic sync.");
         return this;
     }
 
@@ -29,14 +27,29 @@ internal sealed record DirectoryUser(Guid Id, string Name, string Display, strin
     public string LogonName => string.IsNullOrWhiteSpace(Upn) ? Login : Upn;
 }
 internal sealed record DirectoryGroup(Guid Id, string Name, string Dn, string Category);
-internal sealed record DirectoryComputer(Guid Id, string Name, string Dns, string ManagedBy)
+internal sealed record DirectoryComputer(Guid Id, string Name, string Dns, string ManagedBy, bool Enabled = true)
 {
     public string Label => string.IsNullOrEmpty(Dns) ? Name : Dns;
+    public int AssignmentCount => string.IsNullOrEmpty(ManagedBy) ? 0 : 1;
 }
+internal sealed record DirectoryComputerDetail(DirectoryComputer Computer, string ManagerLabel);
 internal sealed record DirectoryContainer(string Name, string Dn, string[] UpnSuffixes);
 internal sealed record DirectoryChoices(DirectoryGroup[] Groups, DirectoryComputer[] Computers, DirectoryContainer[] Containers);
-internal sealed record DirectoryUserDetail(DirectoryUser User, string Dn, DirectoryGroup[] Groups, DirectoryComputer[] Computers);
+internal sealed record DirectoryUserDetail(DirectoryUser User, string Dn, DirectoryGroup[] Groups, DirectoryComputer[] Computers,
+    string First = "", string Last = "", Guid? PrimaryGroupId = null);
+internal sealed record DirectoryUserEdit(string? First, string? Last, string? Display, string? Email)
+{
+    public void Validate()
+    {
+        if (First?.Length > 64 || Last?.Length > 64 || Display?.Length > 256)
+            throw new ArgumentException("One of the name fields is too long.");
+        if (Email is { Length: > 0 } address &&
+            (!MailAddress.TryCreate(address, out var mail) || !string.Equals(address, mail.Address, StringComparison.Ordinal)))
+            throw new ArgumentException("Enter a valid email address.");
+    }
+}
 internal sealed record DirectoryCreateResult(Guid Id, string[] Issues);
+internal sealed record DirectoryGroupEditResult(Guid[] Added, Guid[] Removed, string[] Issues);
 internal sealed record NewDirectoryUser(string First, string Last, string Display, string Email, string Login, string Suffix,
     string Container, string Password, Guid[] Groups, Guid? Computer)
 {
@@ -73,10 +86,16 @@ internal interface IDirectoryService
     Task<DirectoryConnection> Connect(DirectoryProfile profile, Action? onInstallingRsat = null);
     Task<DirectoryUser[]> Users(DirectoryConnection connection);
     Task<DirectoryChoices> Choices(DirectoryConnection connection);
+    Task<DirectoryGroup[]> Groups(DirectoryConnection connection);
+    Task<DirectoryComputer[]> Computers(DirectoryConnection connection);
+    Task<DirectoryComputerDetail> Computer(DirectoryConnection connection, Guid computer);
     Task<DirectoryUserDetail> Details(DirectoryConnection connection, Guid user);
     Task<DirectoryCreateResult> Create(DirectoryConnection connection, NewDirectoryUser user);
+    Task EditUser(DirectoryConnection connection, Guid user, DirectoryUserEdit edit);
+    Task<DirectoryGroupEditResult> EditGroups(DirectoryConnection connection, Guid user, Guid[] add, Guid[] remove);
     Task Assign(DirectoryConnection connection, Guid user, Guid computer);
+    Task Unassign(DirectoryConnection connection, Guid computer, string expectedManager);
     Task SetEnabled(DirectoryConnection connection, Guid user, bool enabled);
     Task Delete(DirectoryConnection connection, Guid user);
-    Task Sync(string server);
+    Task Sync(DirectoryConnection connection, string serverOverride);
 }

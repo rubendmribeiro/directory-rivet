@@ -19,6 +19,7 @@ public partial class MainWindow : Window
     private readonly IDirectoryService service;
     private DirectoryConnection? connection;
     private DirectoryUser[] users = [];
+    private bool computersPage;
     private bool busy;
     private bool searchOpen;
 
@@ -35,7 +36,7 @@ public partial class MainWindow : Window
         syncButton = IconButton("Start Entra Connect sync", "arrow-path-rounded-square", async button =>
             await RunToolbar(button, Sync));
         refreshButton = IconButton("Refresh users", "arrow-path", async button =>
-            await RunToolbar(button, Reload));
+            await RunToolbar(button, () => computersPage ? ReloadComputers() : Reload()));
         addButton = IconButton("New user", "plus", () => OpenNewUser());
         foreach (var button in new[] { syncButton, refreshButton, addButton }) Tools.Children.Add(button);
 
@@ -62,19 +63,21 @@ public partial class MainWindow : Window
     {
         var target = await service.Connect(profile);
         SetDirectory(target, await service.Users(target));
+        if (computersPage) await ReloadComputers();
     });
 
     private void SetDirectory(DirectoryConnection target, DirectoryUser[] rows)
     {
         connection = target;
+        computerInventory = null;
         Landing.Visibility = Visibility.Collapsed;
-        Toolbar.Visibility = Table.Visibility = Visibility.Visible;
+        Toolbar.Visibility = Visibility.Visible;
         DomainLabel.Text = target.Domain;
         DomainButton.ToolTip = target.Controller;
         FilterText.Clear();
         SetSearch(false);
         SetUsers(rows);
-        AnimatePage(PageContent);
+        ShowPage();
     }
 
     private void OpenConnection(bool settings)
@@ -97,9 +100,14 @@ public partial class MainWindow : Window
             var syncSection = Txt("Microsoft Entra Connect", 13, "Text", true);
             syncSection.Margin = new Thickness(0, 10, 0, 6);
             form.Body.Children.Add(syncSection);
-            syncHost = form.TextField("Sync server (optional)", profile.SyncServer);
-            syncHost.ToolTip = "Enter the server's full DNS name, or . if installed on this computer.";
             syncAutomatic = form.Check("Start a delta sync after creating a user", profile.SyncOnCreate);
+            syncHost = new TextBox { Text = profile.SyncServer, ToolTip = "Use . to run sync on this computer." };
+            form.Body.Children.Add(new Expander
+            {
+                Style = StyleFor("SetupDisclosure"), Header = Txt("Use a different sync server", 12, "Muted"),
+                IsExpanded = profile.SyncServer.Length > 0, Margin = new Thickness(0, 0, 0, 8),
+                Content = Field("Sync server DNS name", syncHost)
+            });
             form.Body.Children.Add(Line());
             AddAppearance(form);
         }
@@ -121,6 +129,7 @@ public partial class MainWindow : Window
         Feedback.Visibility = Visibility.Collapsed;
         SetDirectory(target, rows);
         UpdateButtons();
+        if (computersPage) _ = RunToolbar(refreshButton, ReloadComputers);
     }
 
     private void AddAppearance(FormWindow form)
@@ -176,18 +185,16 @@ public partial class MainWindow : Window
     private void UpdateButtons()
     {
         SettingsButton.IsEnabled = Landing.IsEnabled = DomainButton.IsEnabled = !busy;
-        addButton.IsEnabled = refreshButton.IsEnabled = UserList.IsEnabled = !busy;
-        var canSync = CurrentProfile.SyncServer.Length != 0;
-        syncButton.IsEnabled = !busy && canSync;
-        syncButton.ToolTip = canSync ? "Start Entra Connect sync" : "Set the Entra Connect server in Settings";
-        ToolTipService.SetShowOnDisabled(syncButton, true);
+        UsersButton.IsEnabled = ComputersButton.IsEnabled = !busy;
+        addButton.IsEnabled = refreshButton.IsEnabled = UserList.IsEnabled = ComputerList.IsEnabled = !busy;
+        syncButton.IsEnabled = !busy && connection is not null;
     }
 
     private async Task Reload() => SetUsers(await service.Users(connection!));
 
     private async Task Sync()
     {
-        await service.Sync(CurrentProfile.SyncServer);
+        await service.Sync(connection!, CurrentProfile.SyncServer);
         ShowFeedback("Entra Connect delta sync started.");
     }
 
@@ -234,7 +241,11 @@ public partial class MainWindow : Window
         if (show) FilterText.Focus();
     }
 
-    private void SearchChanged(object sender, TextChangedEventArgs e) => FilterUsers();
+    private void SearchChanged(object sender, TextChangedEventArgs e)
+    {
+        if (computersPage) FilterComputers();
+        else FilterUsers();
+    }
     private void ToggleSearch(object sender, RoutedEventArgs e)
     {
         if (searchOpen) FilterText.Clear();
@@ -245,7 +256,58 @@ public partial class MainWindow : Window
         if (e.NewFocus != SearchToggle && string.IsNullOrWhiteSpace(FilterText.Text)) SetSearch(false);
     }
     private void OpenSettings(object sender, RoutedEventArgs e) => OpenConnection(settings: true);
-    private void OpenUsers(object sender, RoutedEventArgs e) => AnimatePage(PageContent);
+    private void OpenUsers(object sender, RoutedEventArgs e) => Navigate(computers: false);
+
+    private async void OpenComputers(object sender, RoutedEventArgs e)
+    {
+        Navigate(computers: true);
+        if (connection is not null && computerInventory is null) await RunToolbar(refreshButton, ReloadComputers);
+    }
+
+    private void Navigate(bool computers)
+    {
+        if (busy || computersPage == computers) return;
+        computersPage = computers;
+        FilterText.Clear();
+        SetSearch(false);
+        Feedback.Visibility = Visibility.Collapsed;
+        ShowPage();
+    }
+
+    private void ShowPage()
+    {
+        PageTitle.Text = computersPage ? "Computers" : "Users";
+        SetNavigationState(UsersButton, !computersPage);
+        SetNavigationState(ComputersButton, computersPage);
+        Table.Visibility = connection is not null && !computersPage ? Visibility.Visible : Visibility.Collapsed;
+        ComputerTable.Visibility = connection is not null && computersPage && computerInventory is not null
+            ? Visibility.Visible : Visibility.Collapsed;
+        addButton.Visibility = syncButton.Visibility = computersPage ? Visibility.Collapsed : Visibility.Visible;
+        var find = computersPage ? "Find computers" : "Find users";
+        SearchToggle.ToolTip = find;
+        AutomationProperties.SetName(SearchToggle, find);
+        AutomationProperties.SetName(FilterText, find);
+        var refresh = computersPage ? "Refresh computers" : "Refresh users";
+        refreshButton.ToolTip = refresh;
+        AutomationProperties.SetName(refreshButton, refresh);
+        if (computersPage) FilterComputers();
+        else FilterUsers();
+        AnimatePage(PageContent);
+    }
+
+    private static void SetNavigationState(Button button, bool selected)
+    {
+        if (selected)
+        {
+            button.SetResourceReference(Control.BackgroundProperty, "Hover");
+            button.SetResourceReference(Control.ForegroundProperty, "Text");
+        }
+        else
+        {
+            button.ClearValue(Control.BackgroundProperty);
+            button.ClearValue(Control.ForegroundProperty);
+        }
+    }
     private void MinimizeWindow(object sender, RoutedEventArgs e) => SystemCommands.MinimizeWindow(this);
     private void MaximizeWindow(object sender, RoutedEventArgs e)
     {

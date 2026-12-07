@@ -2,7 +2,6 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Data;
-using System.Windows.Input;
 using System.Windows.Media;
 
 namespace DirectoryRivet;
@@ -137,7 +136,7 @@ public partial class MainWindow
             {
                 try
                 {
-                    await service.Sync(profile.SyncServer);
+                    await service.Sync(target, profile.SyncServer);
                     if (issues.Count == 0) ShowFeedback("User created. Entra Connect delta sync started.");
                 }
                 catch (Exception failure) { issues.Add("Entra Connect sync: " + ErrorText(failure)); }
@@ -163,12 +162,28 @@ public partial class MainWindow
         retry.Click += async (_, _) => await LoadDetails();
         retry.Visibility = Visibility.Collapsed;
         SetTabs(form, ("General", "user", general), ("Groups", "users", groups), ("Computers", "computer-desktop", computers));
-        foreach (var (label, value) in new[]
-        {
-            ("Display name", record.Label), ("User logon name", record.LogonName), ("Email", record.Email), ("Status", record.Enabled ? "Enabled" : "Disabled")
-        }) general.Children.Add(DetailLine(label, value));
+        AddGeneral(record);
         form.Loaded += async (_, _) => await LoadDetails();
         form.ShowDialog();
+
+        void AddGeneral(DirectoryUser user, DirectoryUserDetail? detail = null)
+        {
+            general.Children.Clear();
+            if (detail is not null)
+            {
+                general.Children.Add(EditHeading("Profile", "Edit user", async () =>
+                {
+                    if (EditUser(form, target, detail)) await LoadDetails();
+                }));
+                general.Children.Add(DetailLine("First name", detail.First));
+                general.Children.Add(DetailLine("Last name", detail.Last));
+            }
+            general.Children.Add(DetailLine("Display name", user.Label));
+            general.Children.Add(DetailLine("User logon name", user.LogonName));
+            general.Children.Add(DetailLine("Email", user.Email));
+            general.Children.Add(DetailLine("Status", user.Enabled ? "Enabled" : "Disabled"));
+            if (detail is not null) general.Children.Add(DetailLine("Directory path", detail.Dn));
+        }
 
         async Task LoadDetails()
         {
@@ -184,9 +199,16 @@ public partial class MainWindow
                 if (!form.IsVisible) return;
                 groups.Children.Clear();
                 computers.Children.Clear();
-                if (general.Children.Count == 4) general.Children.Add(DetailLine("Directory path", recordDetail.Dn));
+                form.Heading.Text = form.Title = recordDetail.User.Label;
+                AddGeneral(recordDetail.User, recordDetail);
+                if (users.Any(row => row.Id == record.Id && row != recordDetail.User))
+                    SetUsers(users.Select(row => row.Id == record.Id ? recordDetail.User : row));
+                groups.Children.Add(EditHeading("Group memberships", "Edit groups", async () =>
+                {
+                    if (EditGroups(form, target, recordDetail)) await LoadDetails();
+                }));
                 foreach (var group in recordDetail.Groups.OrderBy(group => group.Name, StringComparer.CurrentCultureIgnoreCase))
-                    groups.Children.Add(ResourceRow("users", group.Name, GroupDetail(group)));
+                    groups.Children.Add(ResourceRow("users", group.Name, GroupDetail(group, group.Id == recordDetail.PrimaryGroupId)));
                 if (recordDetail.Groups.Length == 0) groups.Children.Add(Txt("No group memberships.", 12, "Muted"));
                 foreach (var device in recordDetail.Computers.OrderBy(computer => computer.Name, StringComparer.CurrentCultureIgnoreCase))
                     computers.Children.Add(ResourceRow("computer-desktop", device.Name, device.Dns));
@@ -210,6 +232,74 @@ public partial class MainWindow
         }
     }
 
+    private bool EditUser(FormWindow owner, DirectoryConnection target, DirectoryUserDetail detail)
+    {
+        var form = new FormWindow(owner, "Edit user", detail.User.LogonName, width: 525, drawer: true);
+        var first = form.TextField("First name", detail.First);
+        var last = form.TextField("Last name", detail.Last);
+        var display = form.TextField("Display name", detail.User.Display);
+        var email = form.TextField("Email", detail.User.Email);
+        var save = form.FooterButton("Save changes", "Primary", async () => await form.Execute(async () =>
+        {
+            var edit = new DirectoryUserEdit(Changed(first, detail.First), Changed(last, detail.Last),
+                Changed(display, detail.User.Display), Changed(email, detail.User.Email));
+            if (edit != new DirectoryUserEdit(null, null, null, null)) await service.EditUser(target, detail.User.Id, edit);
+        }));
+        save.IsDefault = true;
+        return form.ShowDialog() == true;
+
+        static string? Changed(TextBox input, string original) => input.Text == original ? null : input.Text.Trim();
+    }
+
+    private bool EditGroups(FormWindow owner, DirectoryConnection target, DirectoryUserDetail detail)
+    {
+        var form = new FormWindow(owner, "Edit groups", detail.User.LogonName, width: 525, drawer: true);
+        var original = detail.Groups.Select(group => group.Id).ToHashSet();
+        var selected = original.ToHashSet();
+        var attempted = false;
+        var save = form.FooterButton("Save groups", "Primary", async () => await form.Execute(async () =>
+        {
+            var add = selected.Except(original).ToArray();
+            var remove = original.Except(selected).ToArray();
+            if (add.Length == 0 && remove.Length == 0) return;
+            attempted = true;
+            var result = await service.EditGroups(target, detail.User.Id, add, remove);
+            original.UnionWith(result.Added);
+            original.ExceptWith(result.Removed);
+            if (result.Issues.Length != 0) throw new InvalidOperationException(string.Join(Environment.NewLine, result.Issues));
+        }));
+        save.IsDefault = true;
+        save.IsEnabled = false;
+        var wait = Txt("Loading groups…", 12, "Muted");
+        form.Body.Children.Add(wait);
+        form.Loaded += async (_, _) =>
+        {
+            try
+            {
+                var options = await service.Groups(target);
+                if (!form.IsVisible) return;
+                form.Body.Children.Remove(wait);
+                BuildGroupPicker(form.Body, options, selected, detail.PrimaryGroupId);
+                save.IsEnabled = true;
+            }
+            catch (Exception failure)
+            {
+                if (!form.IsVisible) return;
+                form.Body.Children.Remove(wait);
+                form.ShowError(ErrorText(failure));
+            }
+        };
+        form.ShowDialog();
+        return attempted;
+    }
+
+    private static FrameworkElement EditHeading(string heading, string label, Action edit)
+    {
+        var button = IconButton(label, "pencil", edit);
+        DockPanel.SetDock(button, Dock.Right);
+        return new DockPanel { Margin = new Thickness(0, 0, 0, 5), Children = { button, Txt(heading, bold: true) } };
+    }
+
     private bool AssignComputer(FormWindow owner, DirectoryConnection target, DirectoryUser user)
     {
         var form = new FormWindow(owner, "Assign computer", user.Label, width: 530, drawer: true);
@@ -226,10 +316,10 @@ public partial class MainWindow
         {
             try
             {
-                var data = await service.Choices(target);
+                var data = await service.Computers(target);
                 if (!form.IsVisible) return;
                 form.Body.Children.Remove(loading);
-                picker = new ComputerPicker(form.Body, data.Computers, required: true);
+                picker = new ComputerPicker(form.Body, data, required: true);
                 save.IsEnabled = true;
             }
             catch (Exception failure)
@@ -293,7 +383,7 @@ public partial class MainWindow
         };
     }
 
-    private static void BuildGroupPicker(StackPanel panel, DirectoryGroup[] groups, HashSet<Guid> selected)
+    private static void BuildGroupPicker(StackPanel panel, DirectoryGroup[] groups, HashSet<Guid> selected, Guid? primary = null)
     {
         var search = new TextBox();
         var count = Txt("0 selected", 12, "Muted");
@@ -312,13 +402,10 @@ public partial class MainWindow
             var matches = sorted.Where(group => Matches(search.Text.Trim(), group.Name, group.Dn)).Take(101).ToArray();
             foreach (var group in matches.Take(100))
             {
-                var label = new StackPanel { Children = { Txt(group.Name, bold: true), Txt(GroupDetail(group), 11, "Muted") } };
-                var check = new CheckBox { Style = StyleFor("SelectionCheckBox"), IsChecked = selected.Contains(group.Id), Content = label };
-                AutomationProperties.SetName(check, group.Name);
+                var check = new CheckBox { IsChecked = selected.Contains(group.Id), IsEnabled = group.Id != primary };
                 check.Checked += (_, _) => { selected.Add(group.Id); UpdateCount(); };
                 check.Unchecked += (_, _) => { selected.Remove(group.Id); UpdateCount(); };
-                rows.Children.Add(new Border { Background = Brush("Inset"), CornerRadius = new CornerRadius(6), Child = check,
-                    Margin = new Thickness(0, 0, 5, 4), Padding = new Thickness(8, 6, 8, 6) });
+                rows.Children.Add(SelectionRow(check, group.Name, GroupDetail(group, group.Id == primary)));
             }
             if (matches.Length > 100) rows.Children.Add(Txt("Search to see more groups.", 12, "Muted"));
             if (matches.Length == 0) rows.Children.Add(Txt("No groups match.", 12, "Muted"));
@@ -328,7 +415,17 @@ public partial class MainWindow
         void UpdateCount() => count.Text = $"{selected.Count} selected";
     }
 
-    private static string GroupDetail(DirectoryGroup group) => $"{group.Category}  ·  {group.Dn}";
+    private static string GroupDetail(DirectoryGroup group, bool primary = false) =>
+        $"{(primary ? "Primary group  ·  " : "")}{group.Category}  ·  {group.Dn}";
+
+    private static Border SelectionRow(CheckBox check, string title, string detail)
+    {
+        check.Style = StyleFor("SelectionCheckBox");
+        check.Content = new StackPanel { Children = { Txt(title, bold: true), Txt(detail, 11, "Muted") } };
+        AutomationProperties.SetName(check, title);
+        return new Border { Background = Brush("Inset"), CornerRadius = new CornerRadius(6), Child = check,
+            Margin = new Thickness(0, 0, 5, 4), Padding = new Thickness(8, 6, 8, 6) };
+    }
 
     private sealed record ContainerChoice(DirectoryContainer Container, string DefaultDn)
     {
@@ -351,35 +448,50 @@ public partial class MainWindow
             clear.Padding = new Thickness(8, 2, 8, 2);
             DockPanel.SetDock(clear, Dock.Right);
             var rows = new StackPanel();
+            var checks = new List<(DirectoryComputer Computer, CheckBox Button)>();
+            var updatingSelection = false;
             panel.Children.Add(Field("Find unassigned computers", search));
             panel.Children.Add(new DockPanel { Margin = new Thickness(0, 0, 0, 6), Children = { clear, chosen } });
             panel.Children.Add(new ScrollViewer { Content = rows, MaxHeight = 370, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
-            clear.Click += (_, _) => Update();
+            clear.Click += (_, _) => UpdateSelection();
             search.TextChanged += (_, _) => Update();
             Update();
 
             void Update()
             {
-                clear.Visibility = Selected is null ? Visibility.Collapsed : Visibility.Visible;
-                chosen.Text = Selected?.Label ?? (required ? "Select an available computer." : "No computer selected.");
                 rows.Children.Clear();
+                checks.Clear();
                 var choices = available.Where(computer => Matches(search.Text.Trim(), computer.Name, computer.Dns)).Take(101).ToArray();
                 foreach (var candidate in choices.Take(100))
                 {
-                    var item = ResourceRow("computer-desktop", candidate.Name, candidate.Dns);
-                    if (candidate.Id == Selected?.Id) item.BorderBrush = Brush("Accent");
-                    item.BorderThickness = new Thickness(1);
-                    var button = new Button
+                    var check = new CheckBox { IsChecked = candidate.Id == Selected?.Id };
+                    check.Checked += (_, _) =>
                     {
-                        Style = StyleFor("RowTitle"), Content = item, Cursor = Cursors.Hand,
-                        HorizontalContentAlignment = HorizontalAlignment.Stretch, HorizontalAlignment = HorizontalAlignment.Stretch
+                        if (updatingSelection) return;
+                        Selected = candidate;
+                        UpdateSelection();
                     };
-                    AutomationProperties.SetName(button, candidate.Name);
-                    button.Click += (_, _) => { Selected = candidate; Update(); };
-                    rows.Children.Add(button);
+                    check.Unchecked += (_, _) =>
+                    {
+                        if (updatingSelection || Selected?.Id != candidate.Id) return;
+                        Selected = null;
+                        UpdateSelection();
+                    };
+                    checks.Add((candidate, check));
+                    rows.Children.Add(SelectionRow(check, candidate.Name, candidate.Dns));
                 }
                 found.Text = choices.Length == 0 ? "No available computers match." : "Search to see more computers.";
                 if (choices.Length is 0 or > 100) rows.Children.Add(found);
+                UpdateSelection();
+            }
+
+            void UpdateSelection()
+            {
+                clear.Visibility = Selected is null ? Visibility.Collapsed : Visibility.Visible;
+                chosen.Text = Selected?.Label ?? (required ? "Select an available computer." : "No computer selected.");
+                updatingSelection = true;
+                foreach (var (computer, check) in checks) check.IsChecked = computer.Id == Selected?.Id;
+                updatingSelection = false;
             }
         }
     }
