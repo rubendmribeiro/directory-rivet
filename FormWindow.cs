@@ -60,7 +60,8 @@ internal sealed class FormWindow : Window
             VerticalAlignment = drawer ? VerticalAlignment.Stretch : VerticalAlignment.Center,
             Child = shell, Effect = new DropShadowEffect { BlurRadius = 28, ShadowDepth = 3, Opacity = .48 }
         };
-        scrim = new Border { Background = MainWindow.Brush("Backdrop") };
+        scrim = new Border();
+        scrim.SetResourceReference(Border.BackgroundProperty, "Backdrop");
         scrim.MouseLeftButtonDown += (_, _) => Dismiss(false);
         var surface = new Grid { ClipToBounds = true, Children = { scrim, chrome } };
         Content = surface;
@@ -196,7 +197,15 @@ internal sealed class FormWindow : Window
     internal void Complete() => Dismiss(true);
 
     internal void ShowError(string message)
+        => ShowFeedback(message, "Alert", AutomationLiveSetting.Assertive);
+
+    internal void ShowStatus(string message)
+        => ShowFeedback(message, "Muted", AutomationLiveSetting.Polite);
+
+    private void ShowFeedback(string message, string ink, AutomationLiveSetting priority)
     {
+        error.SetResourceReference(TextBlock.ForegroundProperty, ink);
+        AutomationProperties.SetLiveSetting(error, priority);
         error.Text = message;
         error.Visibility = Visibility.Visible;
     }

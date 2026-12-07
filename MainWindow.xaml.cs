@@ -15,25 +15,23 @@ public partial class MainWindow : Window
     private readonly Button addButton;
     private readonly Button refreshButton;
     private readonly Button syncButton;
-    private Preferences preferences = Preferences.Load();
-    private IDirectoryService service = new WindowsDirectory();
+    private Preferences preferences;
+    private readonly IDirectoryService service;
     private DirectoryConnection? connection;
     private DirectoryUser[] users = [];
-    private bool demo;
     private bool busy;
     private bool searchOpen;
 
-    public MainWindow() : this(false) { }
+    public MainWindow() : this(new WindowsDirectory(), Preferences.Load()) { }
 
-    internal MainWindow(bool startDemo)
+    internal MainWindow(IDirectoryService service, Preferences preferences)
     {
+        this.service = service;
+        this.preferences = preferences;
         InitializeComponent();
         preferences.ApplyTheme();
-        var connect = ActionButton("Connect", "server-stack", "Primary", () => OpenConnection());
-        var tryDemo = ActionButton("Try demo", null, "QuietButton", async () => await StartDemo());
-        tryDemo.Margin = new Thickness(6, 0, 0, 0);
+        var connect = ActionButton("Connect", "server-stack", "Primary", () => OpenConnection(settings: false));
         LandingButtons.Children.Add(connect);
-        LandingButtons.Children.Add(tryDemo);
         syncButton = IconButton("Start Entra Connect sync", "arrow-path-rounded-square", async button =>
             await RunToolbar(button, Sync));
         refreshButton = IconButton("Refresh users", "arrow-path", async button =>
@@ -50,9 +48,8 @@ public partial class MainWindow : Window
         };
         Loaded += async (_, _) =>
         {
-            if (startDemo) await StartDemo();
-            else if (preferences.Profile.Domain.Length != 0)
-                await ConnectFromLanding(preferences.Profile);
+            if (this.preferences.Profile.Domain.Length != 0)
+                await ConnectFromLanding(this.preferences.Profile);
         };
         PreviewMouseDown += (_, args) =>
         {
@@ -61,33 +58,18 @@ public partial class MainWindow : Window
         };
     }
 
-    private async Task StartDemo()
-    {
-        if (busy) return;
-        var simulated = new DemoDirectory();
-        await RunToolbar(null, async () =>
-        {
-            var target = await simulated.Connect(DemoDirectory.Profile);
-            var rows = await simulated.Users(target);
-            demo = true;
-            SetDirectory(simulated, target, rows);
-        });
-    }
-
     private Task ConnectFromLanding(DirectoryProfile profile) => RunToolbar(null, async () =>
     {
-        var real = new WindowsDirectory();
-        var target = await real.Connect(profile);
-        SetDirectory(real, target, await real.Users(target));
+        var target = await service.Connect(profile);
+        SetDirectory(target, await service.Users(target));
     });
 
-    private void SetDirectory(IDirectoryService provider, DirectoryConnection target, DirectoryUser[] rows)
+    private void SetDirectory(DirectoryConnection target, DirectoryUser[] rows)
     {
-        service = provider;
         connection = target;
         Landing.Visibility = Visibility.Collapsed;
         Toolbar.Visibility = Table.Visibility = Visibility.Visible;
-        DomainLabel.Text = demo ? $"{target.Domain}   ·   Demo" : target.Domain;
+        DomainLabel.Text = target.Domain;
         DomainButton.ToolTip = target.Controller;
         FilterText.Clear();
         SetSearch(false);
@@ -95,63 +77,76 @@ public partial class MainWindow : Window
         AnimatePage(PageContent);
     }
 
-    private void OpenConnection()
+    private void OpenConnection(bool settings)
     {
         if (busy) return;
         var profile = preferences.Profile;
-        var form = new FormWindow(this, "Settings", width: 510, drawer: true);
-        form.Body.Children.Add(Txt("Active Directory", 13, "Text", true));
+        var form = new FormWindow(this, settings ? "Settings" : "Connect to Active Directory", width: 510, drawer: true);
+        if (settings) form.Body.Children.Add(Txt("Active Directory", 13, "Text", true));
         using (var identity = WindowsIdentity.GetCurrent())
             form.Hint(identity.Name);
         var domain = form.TextField("Domain DNS name", profile.Domain.Length > 0
             ? profile.Domain : Environment.GetEnvironmentVariable("USERDNSDOMAIN")?.ToLowerInvariant() ?? "");
         var dc = form.TextField("Domain controller (optional)", profile.Controller);
         dc.ToolTip = "Leave empty to discover a writable controller.";
-        form.Body.Children.Add(Line());
-        var syncSection = Txt("Microsoft Entra Connect", 13, "Text", true);
-        syncSection.Margin = new Thickness(0, 10, 0, 6);
-        form.Body.Children.Add(syncSection);
-        var syncHost = form.TextField("Sync server (optional)", profile.SyncServer);
-        syncHost.ToolTip = "Enter the server's full DNS name, or . if installed on this computer.";
-        var syncAutomatic = form.Check("Start a delta sync after creating a user", profile.SyncOnCreate);
-        form.Body.Children.Add(Line());
-        var appearance = form.Choice("Appearance", Enum.GetValues<Appearance>(), (int)preferences.Theme);
-        appearance.Margin = new Thickness(0, 0, 0, 6);
-        if (demo) form.Hint("Connecting to a domain ends the demo session.");
+        TextBox? syncHost = null;
+        CheckBox? syncAutomatic = null;
+        if (settings)
+        {
+            form.Body.Children.Add(Line());
+            var syncSection = Txt("Microsoft Entra Connect", 13, "Text", true);
+            syncSection.Margin = new Thickness(0, 10, 0, 6);
+            form.Body.Children.Add(syncSection);
+            syncHost = form.TextField("Sync server (optional)", profile.SyncServer);
+            syncHost.ToolTip = "Enter the server's full DNS name, or . if installed on this computer.";
+            syncAutomatic = form.Check("Start a delta sync after creating a user", profile.SyncOnCreate);
+            form.Body.Children.Add(Line());
+            AddAppearance(form);
+        }
         DirectoryConnection? target = null;
         DirectoryUser[]? rows = null;
-        IDirectoryService? provider = null;
         var commit = form.FooterButton("Connect", "Primary", async () => await form.Execute(async () =>
         {
-            var updated = new DirectoryProfile(domain.Text.Trim(), dc.Text.Trim(), syncHost.Text.Trim(), syncAutomatic.IsChecked == true).Validate();
-            var candidate = new WindowsDirectory();
-            var current = await candidate.Connect(updated);
-            var inventory = await candidate.Users(current);
-            var settings = new Preferences(updated, (Appearance)(appearance.SelectedItem ?? Appearance.Dark));
-            settings.Save();
-            preferences = settings;
-            (provider, target, rows) = (candidate, current, inventory);
+            var updated = new DirectoryProfile(domain.Text.Trim(), dc.Text.Trim(), syncHost?.Text.Trim() ?? profile.SyncServer,
+                syncAutomatic?.IsChecked ?? profile.SyncOnCreate).Validate();
+            form.ShowStatus("Connecting…");
+            var current = await service.Connect(updated, form.ShowStatus);
+            var inventory = await service.Users(current);
+            var updatedPreferences = preferences with { Profile = updated };
+            updatedPreferences.Save();
+            preferences = updatedPreferences;
+            (target, rows) = (current, inventory);
         }));
         commit.IsDefault = true;
-        form.FooterButton("Apply theme", "QuietButton", () =>
+        if (form.ShowDialog() != true || target is null || rows is null) return;
+        Feedback.Visibility = Visibility.Collapsed;
+        SetDirectory(target, rows);
+        UpdateButtons();
+    }
+
+    private void AddAppearance(FormWindow form)
+    {
+        var appearance = form.Choice("Appearance", Enum.GetValues<Appearance>(), (int)preferences.Theme);
+        var reverting = false;
+        appearance.SelectionChanged += (_, _) =>
         {
+            if (reverting || appearance.SelectedItem is not Appearance theme || theme == preferences.Theme) return;
             try
             {
-                var settings = preferences with { Theme = (Appearance)(appearance.SelectedItem ?? Appearance.Dark) };
+                var settings = preferences with { Theme = theme };
                 settings.Save();
                 preferences = settings;
                 preferences.ApplyTheme();
-                form.Complete();
+                form.ClearError();
             }
-            catch (Exception failure) { form.ShowError(ErrorText(failure)); }
-        }, leading: true);
-        if (form.ShowDialog() != true) return;
-        preferences.ApplyTheme();
-        if (provider is null || target is null || rows is null) return;
-        demo = false;
-        Feedback.Visibility = Visibility.Collapsed;
-        SetDirectory(provider, target, rows);
-        UpdateButtons();
+            catch (Exception failure)
+            {
+                reverting = true;
+                appearance.SelectedItem = preferences.Theme;
+                reverting = false;
+                form.ShowError(ErrorText(failure));
+            }
+        };
     }
 
     private async Task RunToolbar(Button? trigger, Func<Task> action)
@@ -177,7 +172,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private DirectoryProfile CurrentProfile => demo ? DemoDirectory.Profile : preferences.Profile;
+    private DirectoryProfile CurrentProfile => preferences.Profile;
 
     private void UpdateButtons()
     {
@@ -250,7 +245,7 @@ public partial class MainWindow : Window
     {
         if (e.NewFocus != SearchToggle && string.IsNullOrWhiteSpace(FilterText.Text)) SetSearch(false);
     }
-    private void OpenSettings(object sender, RoutedEventArgs e) => OpenConnection();
+    private void OpenSettings(object sender, RoutedEventArgs e) => OpenConnection(settings: true);
     private void OpenUsers(object sender, RoutedEventArgs e) => AnimatePage(PageContent);
     private void MinimizeWindow(object sender, RoutedEventArgs e) => SystemCommands.MinimizeWindow(this);
     private void MaximizeWindow(object sender, RoutedEventArgs e)

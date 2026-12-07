@@ -6,7 +6,7 @@ Windows desktop app for creating users in Active Directory Domain Services. The 
 
 Use **Connect** to enter the domain's DNS name. Leave the controller field empty to discover a writable domain controller with Active Directory Web Services. The app uses the Windows identity that launched it. If the UAC dialog asks for credentials, use the authorized Windows domain account you use for Active Directory Users and Computers. Directory permissions are delegated independently of local elevation.
 
-Install the [Active Directory RSAT tools](https://learn.microsoft.com/windows-server/administration/install-remote-server-administration-tools) on the computer running the app. **Try demo** opens an in-memory sample directory.
+When the [Active Directory RSAT tools](https://learn.microsoft.com/windows-server/administration/install-remote-server-administration-tools) are missing, **Connect** installs them locally through Windows and then tries the connection again. If Windows requires a restart or prevents installation, the app shows the next step. Appearance changes apply when selected in **Settings**.
 
 Connection settings are created on first setup under `%LOCALAPPDATA%\Directory Rivet`. The app uses Windows authentication and keeps no copy of the account credentials or the temporary passwords.
 

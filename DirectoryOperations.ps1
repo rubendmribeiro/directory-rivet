@@ -1,6 +1,7 @@
+param([string] $RequestJson)
+
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 
 function Escape-LdapValue([string] $value) {
@@ -49,17 +50,50 @@ function Start-DirectorySync([string] $syncServer) {
     else { Invoke-Command -ComputerName $syncServer -Authentication Kerberos -ScriptBlock $start }
 }
 
+function Install-DirectoryTools([string] $module) {
+    if (Test-Path -LiteralPath $module -PathType Leaf) { return }
+    $installationType = Get-ItemPropertyValue -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name InstallationType
+    try {
+        switch -Wildcard ($installationType) {
+            'Client' {
+                $capability = 'Rsat.ActiveDirectory.DS-LDS.Tools~~~~0.0.1.0'
+                $result = Add-WindowsCapability -Online -Name $capability -WarningAction SilentlyContinue
+                $restart = $result.RestartNeeded
+            }
+            'Server*' {
+                $result = Install-WindowsFeature -Name RSAT-AD-PowerShell -WarningAction SilentlyContinue
+                if (-not $result.Success) { throw ('Server Manager returned ' + $result.ExitCode + '.') }
+                $restart = $result.RestartNeeded -eq 'Yes' -or $result.ExitCode -eq 'SuccessRestartRequired'
+            }
+            default { throw 'This Windows installation does not support automatic RSAT setup.' }
+        }
+    } catch {
+        throw ('Windows could not install the Active Directory RSAT tools. ' + $_.Exception.Message)
+    }
+    if ($restart) { throw 'Windows requires a restart to finish installing the Active Directory tools. Restart Windows, then select Connect.' }
+    if (-not (Test-Path -LiteralPath $module -PathType Leaf)) {
+        throw 'Windows did not make the Active Directory tools available. Check the Windows optional features, then select Connect.'
+    }
+}
+
 try {
-    $request = [Console]::In.ReadToEnd() | ConvertFrom-Json
+    $request = $RequestJson | ConvertFrom-Json
     $server = [string]$request.Controller
-    if ($request.Action -ne 'sync') {
-        $module = Join-Path $PSHOME 'Modules\ActiveDirectory\ActiveDirectory.psd1'
+    $module = Join-Path $PSHOME 'Modules\ActiveDirectory\ActiveDirectory.psd1'
+    if ($request.Action -notin @('sync', 'install-rsat')) {
         if (-not (Test-Path -LiteralPath $module -PathType Leaf)) {
-            throw 'Install the Active Directory RSAT tools on this computer, then reconnect.'
+            ConvertTo-Json -InputObject @{
+                ErrorCode = 'missing-rsat'; Error = 'Select Connect to install the Active Directory tools on this computer.'
+            } -Compress
+            return
         }
         Import-Module -Name $module
     }
     $result = switch ($request.Action) {
+        'install-rsat' {
+            Install-DirectoryTools $module
+            @{}
+        }
         'connect' {
             $controller = if ($server) { Get-ADDomainController -Identity $server -Server $server }
                 else { Get-ADDomainController -Discover -DomainName $request.Domain -Writable -Service ADWS }
