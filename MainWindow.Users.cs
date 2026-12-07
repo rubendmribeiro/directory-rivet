@@ -118,6 +118,7 @@ public partial class MainWindow
         var confirmed = form.ShowDialog() == true;
         password.Clear();
         if (!confirmed || result is null) return;
+        if (computerPicker?.Selected is not null) computerInventory = null;
         await RunToolbar(refreshButton, async () =>
         {
             var issues = result.Issues.ToList();
@@ -321,7 +322,9 @@ public partial class MainWindow
                 form.ShowError(ErrorText(failure));
             }
         };
-        return form.ShowDialog() == true;
+        if (form.ShowDialog() != true) return false;
+        computerInventory = null;
+        return true;
     }
 
     private static void SetTabs(FormWindow form, params (string Title, string Icon, StackPanel Body)[] items)

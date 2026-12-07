@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Net.NetworkInformation;
@@ -112,8 +113,8 @@ internal sealed class WindowsDirectory : IDirectoryService
             start.ArgumentList.Add(argument);
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Windows PowerShell could not start.");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(installingRsat ? 900 : writing ? 120 : 75));
-        var output = process.StandardOutput.ReadToEndAsync();
-        var stderr = process.StandardError.ReadToEndAsync();
+        var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
+        var stderr = process.StandardError.ReadToEndAsync(timeout.Token);
         try
         {
             try
@@ -125,11 +126,12 @@ internal sealed class WindowsDirectory : IDirectoryService
             }
             finally { process.StandardInput.Close(); }
             await process.WaitForExitAsync(timeout.Token);
+            await Task.WhenAll(output, stderr).WaitAsync(timeout.Token);
         }
         catch (OperationCanceledException) when (timeout.IsCancellationRequested)
         {
             try { process.Kill(entireProcessTree: true); }
-            catch (InvalidOperationException) { }
+            catch (Exception failure) when (failure is InvalidOperationException or Win32Exception) { }
             if (installingRsat)
                 throw new TimeoutException("Windows took too long to install the Active Directory tools. Check the Windows optional features before retrying.");
             throw new TimeoutException(writing
@@ -140,6 +142,7 @@ internal sealed class WindowsDirectory : IDirectoryService
         var diagnostics = await stderr;
         if (process.ExitCode != 0)
             throw new InvalidOperationException(diagnostics.Length == 0 ? "Windows PowerShell failed." : diagnostics.Trim());
+        if (string.IsNullOrWhiteSpace(raw)) throw new InvalidOperationException("Windows PowerShell returned no directory result.");
         var response = JsonSerializer.Deserialize<Response<T>>(raw, JsonOptions);
         if (response?.Error is { Length: > 0 } error) throw new DirectoryOperationException(error, response.ErrorCode);
         return response is { Data: not null } ? response.Data : throw new InvalidOperationException("The directory returned no result.");

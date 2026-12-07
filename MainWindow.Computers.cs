@@ -21,7 +21,7 @@ public partial class MainWindow
         FilterComputers();
     }
 
-    private void OpenNewComputer()
+    private async void OpenNewComputer()
     {
         if (connection is not { } target || busy) return;
         var form = new FormWindow(this, "New computer", target.Domain, width: 525, drawer: true);
@@ -54,8 +54,21 @@ public partial class MainWindow
         };
         if (form.ShowDialog() != true || result is null) return;
         FilterText.Clear();
-        SetComputers((computerInventory ?? []).Where(computer => computer.Id != result.Id).Append(result));
-        ComputerList.ScrollIntoView(result);
+        if (computerInventory is not { } current)
+        {
+            await RunToolbar(refreshButton, async () =>
+            {
+                try { await ReloadComputers(); }
+                catch (Exception failure)
+                {
+                    throw new InvalidOperationException("Computer account created. The computer list could not be loaded. " + ErrorText(failure));
+                }
+            });
+            if (computerInventory is null) return;
+        }
+        else SetComputers(current.Where(computer => computer.Id != result.Id).Append(result));
+        if (computerInventory.FirstOrDefault(computer => computer.Id == result.Id) is { } created)
+            ComputerList.ScrollIntoView(created);
         ShowFeedback("Computer account created.");
     }
 

@@ -16,8 +16,13 @@ internal sealed record Preferences(DirectoryProfile Profile, Appearance Theme = 
     {
         try
         {
-            if (File.Exists(FilePath) && JsonSerializer.Deserialize<Preferences>(File.ReadAllText(FilePath)) is { Profile: not null } saved)
-                return saved;
+            if (File.Exists(FilePath) && JsonSerializer.Deserialize<Preferences>(File.ReadAllText(FilePath)) is { } saved)
+            {
+                var profile = saved.Profile ?? new DirectoryProfile();
+                return new(
+                    new DirectoryProfile(profile.Domain ?? "", profile.Controller ?? "", profile.SyncServer ?? "", profile.SyncOnCreate),
+                    Enum.IsDefined(saved.Theme) ? saved.Theme : Appearance.Dark);
+            }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
         return new(new DirectoryProfile());

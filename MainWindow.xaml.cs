@@ -1,3 +1,4 @@
+using System.IO;
 using System.Security.Principal;
 using System.Windows;
 using System.Windows.Automation;
@@ -119,6 +120,7 @@ public partial class MainWindow : Window
         }
         DirectoryConnection? target = null;
         DirectoryUser[]? rows = null;
+        var savedSettings = true;
         var commit = form.FooterButton("Connect", "Primary", async button => await form.Execute(async () =>
         {
             var updated = new DirectoryProfile(domain.Text.Trim(), dc.Text.Trim(), syncHost?.Text.Trim() ?? profile.SyncServer,
@@ -126,7 +128,8 @@ public partial class MainWindow : Window
             var current = await service.Connect(updated, form.ShowSetupProgress);
             var inventory = await service.Users(current);
             var updatedPreferences = preferences with { Profile = updated };
-            updatedPreferences.Save();
+            try { updatedPreferences.Save(); }
+            catch (Exception failure) when (failure is IOException or UnauthorizedAccessException) { savedSettings = false; }
             preferences = updatedPreferences;
             (target, rows) = (current, inventory);
         }, button));
@@ -136,6 +139,7 @@ public partial class MainWindow : Window
         SetDirectory(target, rows);
         UpdateButtons();
         if (computersPage) _ = RunToolbar(refreshButton, ReloadComputers);
+        if (!savedSettings) ShowFeedback("Connected. Settings could not be saved for the next launch.", error: true);
     }
 
     private void AddAppearance(FormWindow form)
@@ -348,6 +352,7 @@ public partial class MainWindow : Window
             await RunToolbar(refreshButton, async () =>
             {
                 await service.Delete(target, user.Id);
+                computerInventory = null;
                 SetUsers(users.Where(row => row.Id != user.Id));
             });
         }, "Danger");
